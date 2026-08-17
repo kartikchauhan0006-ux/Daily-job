@@ -1,0 +1,87 @@
+name: Daily Job Alert
+
+on:
+  schedule:
+    # 01:00 UTC = 06:30 AM IST (India Standard Time)
+    - cron: '0 1 * * *'
+  # Allow manual triggering from the GitHub Actions UI for testing
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run — fetch and score jobs but skip sending email'
+        type: boolean
+        default: false
+        required: false
+
+jobs:
+  run-job-alert:
+    name: Fetch and Send Job Alert
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+      actions: write   # Required by dawidd6/action-download-artifact
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # ── Database persistence ──────────────────────────────────────────────
+      # Download the SQLite database from the most recent successful run.
+      # On the very first run no artifact exists — this step warns and continues.
+      # The database tracks which jobs have already been emailed so they are
+      # never sent twice across daily runs.
+      - name: Download previous database
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          name: jobs-database
+          path: data/
+          workflow: daily-job-alert.yml
+          workflow_conclusion: success
+          if_no_artifact_found: warn
+        continue-on-error: true
+
+      # ── Type check (catches regressions before running) ───────────────────
+      - name: TypeScript type check
+        run: pnpm typecheck
+
+      # ── Run the bot ───────────────────────────────────────────────────────
+      - name: Run job alert bot
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          ALERT_EMAIL_FROM: ${{ secrets.ALERT_EMAIL_FROM }}
+          DATABASE_PATH: ./data/jobs.db
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          DEBUG: 'false'
+        run: pnpm jobs:run
+
+      # ── Persist the updated database ──────────────────────────────────────
+      # Always upload (if: always()) so the database is saved even when the
+      # email step fails. This prevents the same jobs from being re-emailed
+      # on the next run after a transient email failure.
+      - name: Upload database artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jobs-database
+          path: data/jobs.db
+          # Keep for 90 days — well beyond the daily run cadence
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: warn

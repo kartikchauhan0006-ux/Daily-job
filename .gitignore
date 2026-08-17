@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+data/jobs.db
+*.log
+.DS_Store
+coverage/
+.claude/
