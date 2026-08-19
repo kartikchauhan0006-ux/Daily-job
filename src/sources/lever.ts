@@ -1,8 +1,9 @@
 import type { Job, JobSource, LeverPosting } from '../types.js';
 import { logger } from '../utils/logger.js';
+import { fetchJson, NOT_FOUND } from '../utils/fetchJson.js';
 
 const BASE_URL = 'https://api.lever.co/v0/postings';
-const FETCH_TIMEOUT_MS = 12_000;
+const FETCH_TIMEOUT_MS = 20_000;
 const CONCURRENCY = 5;
 const BATCH_DELAY_MS = 500;
 
@@ -21,24 +22,15 @@ function toJob(raw: LeverPosting, company: string): Job {
 }
 
 async function fetchCompany(site: string): Promise<Job[]> {
-  const url = `${BASE_URL}/${site}?mode=json`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (res.status === 404) {
-      logger.debug('[lever] 404 for site "%s" — skipping', site);
-      return [];
-    }
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} for site "${site}"`);
-    }
-    const data = (await res.json()) as LeverPosting[];
-    return (Array.isArray(data) ? data : []).map((posting) => toJob(posting, site));
-  } finally {
-    clearTimeout(timer);
+  const data = await fetchJson<LeverPosting[]>(`${BASE_URL}/${site}?mode=json`, {
+    timeoutMs: FETCH_TIMEOUT_MS,
+    label: `lever/${site}`,
+  });
+  if (data === NOT_FOUND) {
+    logger.debug('[lever] 404 for site "%s" — skipping', site);
+    return [];
   }
+  return (Array.isArray(data) ? data : []).map((posting) => toJob(posting, site));
 }
 
 export class LeverSource implements JobSource {

@@ -34,6 +34,19 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 2,
+    up(db) {
+      // `times_seen` records how often a still-open posting has been re-fetched.
+      // Added because suppression moved from "ever seen" to "already sent", so
+      // repeat sightings are now normal and worth tracking.
+      const cols = db.prepare(`PRAGMA table_info(jobs)`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === 'times_seen')) {
+        db.exec(`ALTER TABLE jobs ADD COLUMN times_seen INTEGER NOT NULL DEFAULT 1;`);
+      }
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_jobs_first_seen ON jobs(first_seen_at);`);
+    },
+  },
 ];
 
 export function runMigrations(db: Database.Database): void {

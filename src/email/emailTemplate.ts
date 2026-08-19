@@ -56,6 +56,9 @@ function renderJobCard(job: RankedJob): string {
   if (job.location) metaParts.push(escHtml(job.location));
   if (posted) metaParts.push(posted);
   metaParts.push(escHtml(job.source));
+  if (job.locationClass === 'remote-restricted' || job.locationClass === 'onsite-foreign') {
+    metaParts.push('<span style="color:#b45309;">may not be open to India</span>');
+  }
 
   return `
 <table width="100%" cellpadding="0" cellspacing="0" role="presentation"
@@ -113,17 +116,34 @@ export function buildEmailHtml(jobs: RankedJob[], stats: RunStats): string {
 
   const statsText = [
     `Fetched: <strong>${stats.totalFetched}</strong>`,
-    `Fresh: <strong>${stats.afterFreshness}</strong>`,
-    `Filtered: <strong>${stats.afterFilter}</strong>`,
-    `New today: <strong>${stats.afterDedup}</strong>`,
+    `Relevant: <strong>${stats.afterFilter}</strong>`,
+    `New: <strong>${stats.afterDedup}</strong>`,
+    `Qualified: <strong>${stats.qualified}</strong>`,
     `In this email: <strong>${stats.sent}</strong>`,
   ].join('&ensp;&bull;&ensp;');
+
+  // Surface the deferred overflow so a capped digest never looks like the
+  // full set of matches.
+  const heldBack = Math.max(0, stats.qualified - stats.sent);
+  const overflowHtml =
+    heldBack > 0
+      ? `<p style="margin:0 0 18px;font-size:13px;color:#6b7280;">
+           ${heldBack} more job${heldBack === 1 ? '' : 's'} also matched and will
+           carry over to a future digest.
+         </p>`
+      : '';
+
+  const sourceLine = Object.entries(stats.bySource)
+    .sort((a, b) => b[1] - a[1])
+    .map(([src, n]) => `${escHtml(src)} ${n}`)
+    .join(' &bull; ');
 
   const jobsHtml =
     jobs.length > 0
       ? `<h2 style="margin:0 0 20px;font-size:18px;font-weight:700;color:#111827;">
            ${jobs.length} New Matching Jobs
          </h2>
+         ${overflowHtml}
          ${jobs.map(renderJobCard).join('')}`
       : `<p style="text-align:center;color:#6b7280;font-size:16px;padding:40px 0;">
            No new matching jobs were found today.
@@ -180,8 +200,7 @@ export function buildEmailHtml(jobs: RankedJob[], stats: RunStats): string {
         <tr>
           <td style="padding:20px 40px;border-top:1px solid #e5e7eb;background:#f8fafc;">
             <p style="margin:0;font-size:12px;color:#9ca3af;">
-              Generated ${new Date().toISOString()} IST &nbsp;&bull;&nbsp;
-              Sources: Greenhouse &bull; Lever &bull; Ashby &bull; Remotive &bull; Himalayas &bull; RemoteOK
+              Generated ${new Date().toISOString()} &nbsp;&bull;&nbsp; Sources: ${sourceLine || 'none'}
             </p>
             ${errorsHtml}
           </td>

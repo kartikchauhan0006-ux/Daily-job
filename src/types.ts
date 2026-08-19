@@ -13,15 +13,75 @@ export interface Job {
   source: string;
   postedAt?: Date;
   employmentType?: string;
+  /** Structured seniority hints when the source provides them (e.g. Himalayas). */
+  seniorityHints?: string[];
+  /** Structured location eligibility when the source provides it. */
+  locationRestrictions?: string[];
+  /** Free-form category/tag labels from the source. */
+  tags?: string[];
+  minSalary?: number;
+  maxSalary?: number;
+  salaryCurrency?: string;
 }
 
-export interface RankedJob extends Job {
+// ── Normalization stage ──────────────────────────────────────────────────────
+
+export type LocationClass =
+  | 'india'
+  | 'remote-open'
+  | 'remote-unspecified'
+  | 'remote-restricted'
+  | 'onsite-foreign'
+  | 'unknown';
+
+export type SeniorityBand =
+  | 'intern'
+  | 'junior'
+  | 'mid'
+  | 'senior'
+  | 'lead'
+  | 'staff+'
+  | 'unspecified';
+
+export interface YoeRequirement {
+  min: number;
+  /** Undefined for open-ended requirements such as "5+ years". */
+  max?: number;
+  raw: string;
+}
+
+/** A Job parsed once into plain text plus the facts later stages need. */
+export interface NormalizedJob extends Job {
+  /** Description with HTML stripped. */
+  text: string;
+  titleLower: string;
+  locationLower: string;
+  /** Lowercased `title + text`, used for all keyword matching. */
+  searchText: string;
+  yoe: YoeRequirement[];
+  seniority: SeniorityBand;
+  locationClass: LocationClass;
+  isRemote: boolean;
+}
+
+export interface RankedJob extends NormalizedJob {
   /** 0–100 composite match score */
   matchScore: number;
   /** List of matched skill keywords (e.g. ["react", "typescript"]) */
   matchedSkills: string[];
   /** Human-readable explanation strings */
   reasons: string[];
+  /** Per-category contribution, for debugging and email display. */
+  breakdown?: ScoreBreakdown;
+}
+
+export interface ScoreBreakdown {
+  role: number;
+  skills: number;
+  seniority: number;
+  location: number;
+  recency: number;
+  penalty: number;
 }
 
 // ── Matching abstraction ─────────────────────────────────────────────────────
@@ -30,10 +90,11 @@ export interface JobMatch {
   score: number;
   matchedSkills: string[];
   reasons: string[];
+  breakdown?: ScoreBreakdown;
 }
 
 export interface JobMatcher {
-  match(job: Job): Promise<JobMatch>;
+  match(job: NormalizedJob): Promise<JobMatch>;
 }
 
 // ── Source abstraction ───────────────────────────────────────────────────────
@@ -49,6 +110,8 @@ export interface FilterResult {
   passed: boolean;
   /** Reason for rejection (useful for debug logging) */
   reason?: string;
+  /** Coarse rejection category, tallied into RunStats.rejections. */
+  bucket?: string;
 }
 
 // ── Run statistics ───────────────────────────────────────────────────────────
@@ -59,7 +122,13 @@ export interface RunStats {
   afterFilter: number;
   afterDedup: number;
   afterScore: number;
+  /** Jobs above MIN_SCORE, before the per-email cap is applied. */
+  qualified: number;
   sent: number;
+  /** Per-source raw fetch counts, for spotting a dead source at a glance. */
+  bySource: Record<string, number>;
+  /** Filter rejection tallies keyed by reason bucket. */
+  rejections: Record<string, number>;
   errors: string[];
 }
 
@@ -128,22 +197,39 @@ export interface RemotiveJob {
 }
 
 export interface HimalayasResponse {
+  offset: number;
+  limit: number;
+  totalCount: number;
   jobs: HimalayasJob[];
 }
 
+/**
+ * Real shape of https://himalayas.app/jobs/api — verified against the live API.
+ * The previous definition used `company: { name }` and `postedAt`, neither of
+ * which exists, so every Himalayas fetch threw before mapping a single job.
+ */
 export interface HimalayasJob {
-  id: string;
   title: string;
-  company: { name: string; logo?: string };
-  location?: string;
-  url: string;
-  applyUrl?: string;
-  description?: string;
-  descriptionHtml?: string;
-  tags?: string[];
-  postedAt?: string;
-  seniority?: string;
+  excerpt?: string;
+  companyName: string;
+  companySlug?: string;
+  companyLogo?: string;
   employmentType?: string;
+  minSalary?: number | null;
+  maxSalary?: number | null;
+  salaryPeriod?: string;
+  currency?: string | null;
+  seniority?: string[];
+  locationRestrictions?: string[];
+  timezoneRestrictions?: number[];
+  categories?: string[];
+  parentCategories?: string[];
+  description?: string;
+  /** Unix seconds. */
+  pubDate?: number;
+  expiryDate?: number;
+  applicationLink?: string;
+  guid?: string;
 }
 
 export interface RemoteOKEntry {
@@ -161,4 +247,48 @@ export interface RemoteOKEntry {
   apply_url?: string;
   location?: string;
   logo?: string;
+}
+
+// ── SmartRecruiters ──────────────────────────────────────────────────────────
+
+export interface SmartRecruitersListResponse {
+  offset: number;
+  limit: number;
+  totalFound: number;
+  content: SmartRecruitersPosting[];
+}
+
+export interface SmartRecruitersLocation {
+  city?: string;
+  region?: string;
+  /** ISO-3166 alpha-2, lowercased (e.g. "in", "us"). Authoritative. */
+  country?: string;
+  remote?: boolean;
+  hybrid?: boolean;
+  fullLocation?: string;
+}
+
+export interface SmartRecruitersPosting {
+  id: string;
+  name: string;
+  company?: { identifier?: string; name?: string };
+  releasedDate?: string;
+  location?: SmartRecruitersLocation;
+  department?: { label?: string };
+  function?: { label?: string };
+  typeOfEmployment?: { id?: string; label?: string };
+  experienceLevel?: { id?: string; label?: string };
+}
+
+export interface SmartRecruitersDetail extends SmartRecruitersPosting {
+  postingUrl?: string;
+  applyUrl?: string;
+  jobAd?: {
+    sections?: {
+      companyDescription?: { title?: string; text?: string };
+      jobDescription?: { title?: string; text?: string };
+      qualifications?: { title?: string; text?: string };
+      additionalInformation?: { title?: string; text?: string };
+    };
+  };
 }

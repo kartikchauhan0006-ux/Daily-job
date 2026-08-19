@@ -1,8 +1,9 @@
 import type { Job, JobSource, GreenhouseJobsResponse, GreenhouseJob } from '../types.js';
 import { logger } from '../utils/logger.js';
+import { fetchJson, NOT_FOUND } from '../utils/fetchJson.js';
 
 const BASE_URL = 'https://boards-api.greenhouse.io/v1/boards';
-const FETCH_TIMEOUT_MS = 12_000;
+const FETCH_TIMEOUT_MS = 20_000;
 const CONCURRENCY = 5;
 const BATCH_DELAY_MS = 500;
 
@@ -20,24 +21,15 @@ function toJob(raw: GreenhouseJob, company: string): Job {
 }
 
 async function fetchCompany(boardToken: string): Promise<Job[]> {
-  const url = `${BASE_URL}/${boardToken}/jobs?content=true`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (res.status === 404) {
-      logger.debug('[greenhouse] 404 for board token "%s" — skipping', boardToken);
-      return [];
-    }
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} for board "${boardToken}"`);
-    }
-    const data = (await res.json()) as GreenhouseJobsResponse;
-    return (data.jobs ?? []).map((job) => toJob(job, boardToken));
-  } finally {
-    clearTimeout(timer);
+  const data = await fetchJson<GreenhouseJobsResponse>(
+    `${BASE_URL}/${boardToken}/jobs?content=true`,
+    { timeoutMs: FETCH_TIMEOUT_MS, label: `greenhouse/${boardToken}` },
+  );
+  if (data === NOT_FOUND) {
+    logger.debug('[greenhouse] 404 for board token "%s" — skipping', boardToken);
+    return [];
   }
+  return (data.jobs ?? []).map((job) => toJob(job, boardToken));
 }
 
 export class GreenhouseSource implements JobSource {

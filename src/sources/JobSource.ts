@@ -5,7 +5,13 @@ import { AshbySource } from './ashby.js';
 import { RemotiveSource } from './remotive.js';
 import { HimalayasSource } from './himalayas.js';
 import { RemoteOKSource } from './remoteok.js';
-import { GREENHOUSE_COMPANIES, LEVER_COMPANIES, ASHBY_COMPANIES } from '../config/companies.js';
+import { SmartRecruitersSource } from './smartrecruiters.js';
+import {
+  GREENHOUSE_COMPANIES,
+  LEVER_COMPANIES,
+  ASHBY_COMPANIES,
+  SMARTRECRUITERS_COMPANIES,
+} from '../config/companies.js';
 import { logger } from '../utils/logger.js';
 
 export type { JobSource };
@@ -18,6 +24,7 @@ function buildSources(): JobSource[] {
     new RemotiveSource(),
     new HimalayasSource(),
     new RemoteOKSource(),
+    new SmartRecruitersSource(SMARTRECRUITERS_COMPANIES),
   ];
 }
 

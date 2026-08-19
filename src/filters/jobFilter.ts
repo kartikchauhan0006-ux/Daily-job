@@ -1,116 +1,89 @@
-import type { Job, FilterResult } from '../types.js';
+import type { NormalizedJob, FilterResult } from '../types.js';
 import { logger } from '../utils/logger.js';
-
-// ── Title include keywords ────────────────────────────────────────────────────
-// At least one of these must appear in the job title (case-insensitive)
-const TITLE_INCLUDE: string[] = [
-  'frontend',
-  'front-end',
-  'front end',
-  'react',
-  'ui engineer',
-  'ui developer',
-  'web engineer',
-  'javascript engineer',
-  'typescript engineer',
-  'next.js',
-  'nextjs',
-];
-
-// ── Title exclude keywords ────────────────────────────────────────────────────
-// If any of these appear in the title the job is rejected
-const TITLE_EXCLUDE: string[] = [
-  'backend',
-  'back-end',
-  'devops',
-  'data engineer',
-  'data scientist',
-  'machine learning',
-  'ios',
-  'android',
-  'flutter',
-  'flutter developer',
-  'mobile developer',
-  'embedded',
-  'firmware',
-  'qa engineer',
-  'test engineer',
-  'quality engineer',
-  'security engineer',
-  'site reliability',
-  ' sre',
-  'principal',
-  'staff ',
-  'director',
-  ' vp',
-  'vice president',
-  'head of',
-  'engineering manager',
-  'intern',
-  'junior',
-  ' jr.',
-  'associate engineer',
-];
-
-// ── Description-level exclusions ─────────────────────────────────────────────
-// Only the most explicit signals checked in description to avoid false positives
-const DESC_EXCLUDE_PHRASES: string[] = [
-  'ios developer',
-  'android developer',
-  'flutter developer',
-  'backend engineer',
-  'backend developer',
-];
-
-// ── Experience year range ─────────────────────────────────────────────────────
-const TARGET_MIN_YOE = 3;
-const TARGET_MAX_YOE = 6;
+import { countDistinct, matchesAny } from '../utils/text.js';
+import {
+  FRONTEND_MARKERS,
+  FRONTEND_MARKER_WEAK,
+  REJECT_NON_IC,
+  REJECT_SENIORITY,
+  REJECT_NON_ENGINEERING,
+  REJECT_DOMAIN_HARD,
+  REJECT_DOMAIN_SOFT,
+  TARGET_MIN_YOE,
+  TARGET_MAX_YOE,
+  YOE_REJECT_SLACK,
+} from '../config/profile.js';
 
 /**
- * Hard filter for a single job.
+ * Hard filter — deliberately *minimal*.
  *
- * Returns { passed: true } or { passed: false, reason: string }.
- * All checks are case-insensitive.
+ * The old filter required a frontend keyword in the job title, which rejected
+ * 99.1% of the fetched corpus and made "Software Engineer" roles that are
+ * really React roles unreachable. Relevance is now decided by the scorer;
+ * this stage only removes jobs that are definitively not applicable:
+ *
+ *   1. Not an individual-contributor role (manager, director, VP)
+ *   2. Wrong seniority band (intern/junior, or staff/principal/architect)
+ *   3. Not an engineering role at all (recruiter, designer, PM, sales)
+ *   4. A different engineering domain, AND no frontend signal to redeem it
+ *   5. Years of experience unambiguously outside the target band
  */
-export function filterJob(job: Job): FilterResult {
-  const titleLower = job.title.toLowerCase();
-  const descLower = job.description.toLowerCase();
+export function filterJob(job: NormalizedJob): FilterResult {
+  const { titleLower, searchText } = job;
 
-  // 1. Title must contain at least one frontend keyword
-  const hasFrontendKeyword = TITLE_INCLUDE.some((kw) => titleLower.includes(kw));
-  if (!hasFrontendKeyword) {
+  const nonIc = matchesAny(titleLower, REJECT_NON_IC);
+  if (nonIc) {
+    return { passed: false, reason: `non-IC role: ${nonIc.source}`, bucket: 'non-ic' };
+  }
+
+  const seniority = matchesAny(titleLower, REJECT_SENIORITY);
+  if (seniority) {
+    return { passed: false, reason: `seniority band: ${seniority.source}`, bucket: 'seniority' };
+  }
+
+  const nonEng = matchesAny(titleLower, REJECT_NON_ENGINEERING);
+  if (nonEng) {
+    return { passed: false, reason: `non-engineering: ${nonEng.source}`, bucket: 'non-engineering' };
+  }
+
+  // A title that names another engineering discipline outright is out,
+  // regardless of how much React vocabulary the description contains.
+  const hardDomain = matchesAny(titleLower, REJECT_DOMAIN_HARD);
+  if (hardDomain) {
+    return { passed: false, reason: `wrong domain: ${hardDomain.source}`, bucket: 'wrong-domain' };
+  }
+
+  // Adjacent disciplines (mobile, React Native) get a chance to redeem
+  // themselves with genuine frontend content.
+  const softDomain = matchesAny(titleLower, REJECT_DOMAIN_SOFT);
+  if (softDomain) {
+    const frontendSignals = countDistinct(searchText, FRONTEND_MARKERS);
+    if (frontendSignals < FRONTEND_MARKER_WEAK) {
+      return {
+        passed: false,
+        reason: `adjacent domain (${softDomain.source}) with only ${frontendSignals} frontend signals`,
+        bucket: 'adjacent-domain',
+      };
+    }
+  }
+
+  if (!yoeCouldFit(job)) {
+    const raws = job.yoe.map((r) => r.raw).join(', ');
     return {
       passed: false,
-      reason: `No frontend keyword in title: "${job.title}"`,
+      reason: `experience requirement out of range: ${raws}`,
+      bucket: 'experience',
     };
   }
 
-  // 2. Title must not contain any exclusion keyword
-  const excludedTitleKw = TITLE_EXCLUDE.find((kw) => titleLower.includes(kw));
-  if (excludedTitleKw) {
+  // A job must have at least *some* frontend signal somewhere, otherwise a
+  // pure Go backend role with a generic "Software Engineer" title slips in.
+  const signals = countDistinct(searchText, FRONTEND_MARKERS);
+  if (signals < 2) {
     return {
       passed: false,
-      reason: `Excluded keyword "${excludedTitleKw.trim()}" in title: "${job.title}"`,
-    };
-  }
-
-  // 3. Description must not contain explicit non-frontend role phrases
-  const excludedDescPhrase = DESC_EXCLUDE_PHRASES.find((phrase) =>
-    descLower.includes(phrase),
-  );
-  if (excludedDescPhrase) {
-    return {
-      passed: false,
-      reason: `Excluded phrase "${excludedDescPhrase}" in description`,
-    };
-  }
-
-  // 4. Experience range check — only filter if explicitly outside [3, 6] YOE
-  const expCheck = checkExperienceRange(job.description);
-  if (expCheck === false) {
-    return {
-      passed: false,
-      reason: `Experience requirement outside ${TARGET_MIN_YOE}–${TARGET_MAX_YOE} YOE range`,
+      reason: `no frontend signal (${signals} markers)`,
+      bucket: 'no-frontend-signal',
     };
   }
 
@@ -118,75 +91,92 @@ export function filterJob(job: Job): FilterResult {
 }
 
 /**
- * Check whether the experience requirement overlaps with [TARGET_MIN_YOE, TARGET_MAX_YOE].
+ * Cheap title-only viability check.
  *
- * Returns:
- *   null  — no experience requirement detected → do not filter
- *   true  — requirement overlaps with [3, 6] → keep
- *   false — requirement does not overlap (e.g. "8+ years") → reject
+ * Exposed so sources with a two-step API (list postings, then fetch each
+ * description separately) can discard obviously irrelevant titles before
+ * spending a request per posting. Uses exactly the same reject patterns as
+ * `filterJob`, so it can never drop something the full filter would keep.
  */
-function checkExperienceRange(description: string): boolean | null {
-  // Pattern: "4-7 years" / "4–7 years"
-  const rangePattern = /(\d+)\s*[-–]\s*(\d+)\s*(?:years?|yrs?)\s*(?:of\s+)?(?:experience|exp)?/gi;
-  // Pattern: "5+ years"
-  const minPattern = /(\d+)\+\s*(?:years?|yrs?)\s*(?:of\s+)?(?:experience|exp)?/gi;
-
-  let found = false;
-  let match: RegExpExecArray | null;
-
-  // Check explicit ranges first
-  while ((match = rangePattern.exec(description)) !== null) {
-    found = true;
-    const lo = parseInt(match[1] ?? '0', 10);
-    const hi = parseInt(match[2] ?? '0', 10);
-    // Overlap if: lo <= TARGET_MAX and hi >= TARGET_MIN
-    if (lo <= TARGET_MAX_YOE && hi >= TARGET_MIN_YOE) return true;
-    return false;
-  }
-
-  // Check "N+ years" minimums
-  while ((match = minPattern.exec(description)) !== null) {
-    found = true;
-    const min = parseInt(match[1] ?? '0', 10);
-    // "7+ years" means minimum 7 — too senior for our target
-    if (min <= TARGET_MAX_YOE) return true;
-    return false;
-  }
-
-  return found ? false : null;
+export function titleIsPlausible(title: string): boolean {
+  const t = title.toLowerCase();
+  return (
+    !matchesAny(t, REJECT_NON_IC) &&
+    !matchesAny(t, REJECT_SENIORITY) &&
+    !matchesAny(t, REJECT_NON_ENGINEERING) &&
+    !matchesAny(t, REJECT_DOMAIN_HARD)
+  );
 }
 
 /**
- * Batch filter: returns only passing jobs.
- * Rejection reasons are logged at DEBUG level.
+ * True when ANY extracted experience requirement could plausibly fit.
+ *
+ * Rejects only when every requirement in the posting is clearly out of band,
+ * with `YOE_REJECT_SLACK` of tolerance on the upper end — a 3–6 YOE engineer
+ * is a fair applicant for a "7+ years" posting but not a "15+ years" one.
+ * Postings with no stated requirement always pass.
  */
-export function filterJobs(jobs: Job[]): Job[] {
-  const passing: Job[] = [];
+export function yoeCouldFit(job: Pick<NormalizedJob, 'yoe'>): boolean {
+  if (job.yoe.length === 0) return true;
+
+  const ceiling = TARGET_MAX_YOE + YOE_REJECT_SLACK;
+  return job.yoe.some((req) => {
+    // Open-ended ("5+ years"): fits if the floor is within reach.
+    if (req.max === undefined) return req.min <= ceiling;
+    // Explicit range: fits if it overlaps [TARGET_MIN, ceiling].
+    return req.min <= ceiling && req.max >= TARGET_MIN_YOE - 1;
+  });
+}
+
+/**
+ * Batch filter. Returns passing jobs plus a tally of rejection buckets so the
+ * run summary can show exactly where jobs are being lost.
+ */
+export function filterJobs(jobs: NormalizedJob[]): {
+  passed: NormalizedJob[];
+  rejections: Record<string, number>;
+} {
+  const passed: NormalizedJob[] = [];
+  const rejections: Record<string, number> = {};
+
   for (const job of jobs) {
     const result = filterJob(job);
     if (result.passed) {
-      passing.push(job);
+      passed.push(job);
     } else {
+      const bucket = result.bucket ?? 'other';
+      rejections[bucket] = (rejections[bucket] ?? 0) + 1;
       logger.debug('[filter] SKIP %s / %s: %s', job.company, job.title, result.reason);
     }
   }
-  return passing;
+
+  return { passed, rejections };
 }
 
 /**
- * Filter out jobs older than maxAgeHours when a posting date is available.
- * Jobs with no postedAt date are kept (benefit of the doubt).
+ * Drop postings older than `maxAgeHours`.
+ *
+ * This is now a wide safety net (default 30 days), not a relevance gate.
+ * Greenhouse/Lever/Ashby return every *open* requisition and their date field
+ * is a last-modified timestamp, so a 48h window discarded 65% of the corpus
+ * for no benefit — the database already guarantees a job is emailed only once.
+ * Recency is scored instead, in `jobRanker`.
  */
-export function filterByFreshness(jobs: Job[], maxAgeHours: number): Job[] {
+export function filterByFreshness<T extends { postedAt?: Date; company: string; title: string }>(
+  jobs: T[],
+  maxAgeHours: number,
+): T[] {
   const cutoff = new Date(Date.now() - maxAgeHours * 60 * 60 * 1000);
   let filtered = 0;
   const result = jobs.filter((job) => {
-    if (!job.postedAt) return true;
+    if (!job.postedAt || Number.isNaN(job.postedAt.getTime())) return true;
     if (job.postedAt >= cutoff) return true;
     filtered++;
-    logger.debug('[freshness] SKIP %s / %s: posted %s', job.company, job.title, job.postedAt.toISOString());
+    logger.debug('[freshness] SKIP %s / %s', job.company, job.title);
     return false;
   });
-  if (filtered > 0) logger.info('Freshness filter removed %d jobs older than %dh', filtered, maxAgeHours);
+  if (filtered > 0) {
+    logger.info('Freshness filter removed %d jobs older than %dh', filtered, maxAgeHours);
+  }
   return result;
 }

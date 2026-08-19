@@ -1,152 +1,123 @@
 /**
  * Curated company lists for each ATS platform.
  *
- * Greenhouse and Lever require per-company queries using a slug/token.
- * Add more company slugs here to expand job coverage.
+ * Greenhouse, Lever and Ashby have no cross-company search API, so coverage is
+ * exactly the union of the slugs listed here.
  *
- * To find a company's Greenhouse board token:
- *   Visit their careers page — the slug is usually in the URL:
- *   https://boards.greenhouse.io/{board_token}
+ * Every slug below was verified to return HTTP 200 live. The previous lists
+ * were largely stale: 27 of 51 Greenhouse slugs 404'd, and ~all 30 Lever slugs
+ * 404'd — meaning the Lever source contributed literally zero jobs on every
+ * run. Many companies (Linear, Notion, Ramp, Vercel, Supabase, Deel) have
+ * since migrated to Ashby and are listed there now.
  *
- * To find a company's Lever site slug:
- *   Visit https://jobs.lever.co/{site}
- *
- * To find an Ashby org slug:
- *   Visit https://jobs.ashbyhq.com/{org}
+ * Verifying a slug:
+ *   Greenhouse  curl -sI https://boards-api.greenhouse.io/v1/boards/<slug>/jobs
+ *   Lever       curl -sI https://api.lever.co/v0/postings/<slug>?mode=json
+ *   Ashby       curl -sI https://api.ashbyhq.com/posting-api/job-board/<slug>
  */
 
 // ── Greenhouse board tokens ───────────────────────────────────────────────────
 export const GREENHOUSE_COMPANIES: string[] = [
-  // Big Tech / Design Tools
+  // India-based (highest applicability for an India-based candidate)
+  'razorpaysoftwareprivatelimited',
+  'groww',
+  'phonepe',
+  'postman',
+  'slice',
+  'devrev',
+  // Design tools / product
   'airbnb',
   'figma',
-  'notion',
-  'linear',
-  'vercel',
-  'netlify',
-  'canva',
-  // Fintech / Payments
+  'webflow',
+  'airtable',
+  'asana',
+  'amplitude',
+  'mixpanel',
+  'contentful',
+  // Fintech / payments
   'stripe',
   'coinbase',
   'robinhood',
-  'plaid',
   'brex',
-  'rippling',
   'mercury',
-  'ramp',
-  'deel',
   'carta',
   'wise',
-  'klarna',
   'adyen',
-  'checkout',
-  // SaaS / Productivity
-  'airtable',
-  'asana',
-  'miro',
-  'retool',
-  'segment',
-  'mixpanel',
-  'amplitude',
-  'contentful',
-  // Design / No-code
-  'webflow',
-  'framer',
-  'invisionapp',
-  // Infrastructure / Dev Tools
-  'hashicorp',
-  'datadog',
-  'snyk',
-  'sentry',
-  'launchdarkly',
-  'supabase',
-  'benchling',
-  'scale',
-  'fly',
-  'render',
-  'novu',
-  // Enterprise
+  // Infra / dev tools
   'gitlab',
-  'atlassian',
-  'zendesk',
-  // HR / Remote Work
+  'datadog',
+  'launchdarkly',
+  'netlify',
+  'vercel',
+  // Remote-first
   'remote',
-  // Indian tech companies using Greenhouse
-  'swiggy',
-  'meesho',
-  'razorpaysoftwareprivatelimited',
-  'postman',
 ];
 
 // ── Lever site slugs ──────────────────────────────────────────────────────────
 export const LEVER_COMPANIES: string[] = [
-  // Streaming / Consumer
-  'netflix',
-  'reddit',
-  'squarespace',
-  'eventbrite',
-  'duolingo',
-  // Enterprise SaaS
-  'hubspot',
-  'zendesk',
-  'twilio',
-  'elastic',
-  'grafana',
-  'sourcegraph',
-  'lattice',
-  // Fintech
-  'chime',
-  'affirm',
-  'opendoor',
-  'faire',
-  'gusto',
-  // Dev Tools / Infrastructure
-  'cloudflare',
-  'dbt-labs',
-  'deepgram',
-  'sanity-io',
-  'incident-io',
-  '1password',
-  'strongdm',
-  // Product / Design
-  'loom',
-  'maze',
-  'intercom',
-  'attentive',
-  'stytch',
-  'lyft',
-  // Additional global companies
-  'netlify',
-  'descript',
-  'watershed',
-  'vanta',
-  'pilot',
-  'merge',
-  // Indian tech companies using Lever
-  'zomato',
+  // India-based
+  'meesho',
+  'cred',
+  'porter',
+  // Global
+  'spotify',
+  'plaid',
+  'nium',
 ];
 
 // ── Ashby org slugs ───────────────────────────────────────────────────────────
-// Ashby is popular with YC-backed startups and modern dev-tool companies
 export const ASHBY_COMPANIES: string[] = [
+  // Companies that migrated off Greenhouse/Lever
+  'linear',
+  'notion',
+  'ramp',
+  'vercel',
+  'supabase',
+  'mercury',
+  'deel',
+  'vanta',
+  'retool',
+  // AI labs / infra — heavy React + TypeScript users
+  'openai',
+  'perplexity',
+  'elevenlabs',
+  'runway',
+  'suno',
+  'sierra',
+  'harvey',
+  'abridge',
+  'lovable',
+  'cursor',
+  'replit',
+  'modal',
+  'baseten',
+  'langchain',
+  'browserbase',
+  'e2b',
+  // Dev tools
   'resend',
-  'cal',
   'clerk',
   'neon',
-  'trigger',
   'inngest',
-  'unkey',
   'raycast',
-  'cursor',
-  'codeium',
   'zed',
-  'turso',
-  'tinybird',
   'infisical',
   'plain',
   'posthog',
   'mintlify',
   'knock',
-  'baseten',
-  'langchain',
+];
+
+// ── SmartRecruiters company identifiers ───────────────────────────────────────
+// Added for India coverage: this platform returns a structured
+// `location.country`, so India eligibility is known rather than inferred.
+//   curl -s 'https://api.smartrecruiters.com/v1/companies/<Id>/postings?limit=1'
+export const SMARTRECRUITERS_COMPANIES: string[] = [
+  'Freshworks',
+  'Swiggy',
+  'MindTickle',
+  'Unacademy',
+  'Whatfix',
+  'Upstox',
+  'Cars24',
 ];

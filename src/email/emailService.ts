@@ -1,4 +1,6 @@
-import type { RankedJob, RunStats } from '../types.js';
+import type { Job, RankedJob, RunStats } from '../types.js';
+import { normalizeJob } from '../normalize/normalizeJob.js';
+import { scoreJob } from '../ranking/jobRanker.js';
 import { buildEmailHtml, buildSubjectLine } from './emailTemplate.js';
 import { logger } from '../utils/logger.js';
 
@@ -41,22 +43,28 @@ export async function sendDigestEmail(jobs: RankedJob[], stats: RunStats): Promi
 async function sendTestEmail(): Promise<void> {
   logger.info('Sending test email…');
 
-  const syntheticJob: RankedJob = {
+  const raw: Job = {
     id: 'test-id-000',
     title: 'Senior Frontend Engineer',
     company: 'Acme Corp',
     location: 'Bangalore, India (Remote)',
-    description: 'We need a React and TypeScript expert with 4-6 years of experience.',
+    description:
+      'We need a React and TypeScript expert with 4-6 years of experience ' +
+      'building design systems with Next.js, Tailwind and Storybook.',
     url: 'https://example.com/jobs/frontend-engineer',
     source: 'test',
     postedAt: new Date(),
-    matchScore: 88,
-    matchedSkills: ['react', 'typescript', 'next.js'],
-    reasons: [
-      'Strong React requirement',
-      'TypeScript experience valued',
-      'Remote-friendly role',
-    ],
+  };
+
+  // Run the real normalize + score path so the test email reflects production.
+  const normalized = normalizeJob(raw);
+  const match = scoreJob(normalized);
+  const syntheticJob: RankedJob = {
+    ...normalized,
+    matchScore: match.score,
+    matchedSkills: match.matchedSkills,
+    reasons: match.reasons,
+    ...(match.breakdown ? { breakdown: match.breakdown } : {}),
   };
 
   const stats: RunStats = {
@@ -65,7 +73,10 @@ async function sendTestEmail(): Promise<void> {
     afterFilter: 1,
     afterDedup: 1,
     afterScore: 1,
+    qualified: 1,
     sent: 1,
+    bySource: { test: 1 },
+    rejections: {},
     errors: [],
   };
 

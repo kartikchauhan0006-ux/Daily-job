@@ -1,7 +1,12 @@
 import type { Job, JobSource, RemotiveResponse, RemotiveJob } from '../types.js';
 
-const REMOTIVE_URL =
-  'https://remotive.com/api/remote-jobs?category=software-dev&limit=100';
+/**
+ * Remotive's API is heavily degraded: it returns the same ~17 postings
+ * regardless of `category`, `search` or `limit`. The params are kept off so the
+ * response is not mistaken for a filtered query. Retained as a cheap extra
+ * source, but it is no longer expected to contribute meaningful volume.
+ */
+const REMOTIVE_URL = 'https://remotive.com/api/remote-jobs?category=software-dev';
 const FETCH_TIMEOUT_MS = 15_000;
 
 function toJob(raw: RemotiveJob): Job {
@@ -14,6 +19,8 @@ function toJob(raw: RemotiveJob): Job {
     url: raw.url,
     source: 'remotive',
     postedAt: raw.publication_date ? new Date(raw.publication_date) : undefined,
+    employmentType: raw.job_type,
+    tags: raw.tags,
   };
 }
 

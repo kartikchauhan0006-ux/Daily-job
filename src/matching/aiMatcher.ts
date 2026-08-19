@@ -1,4 +1,4 @@
-import type { Job, JobMatcher, JobMatch } from '../types.js';
+import type { NormalizedJob, JobMatcher, JobMatch } from '../types.js';
 import { DeterministicMatcher } from './deterministicMatcher.js';
 import { logger } from '../utils/logger.js';
 
@@ -30,7 +30,7 @@ const DESCRIPTION_MAX_CHARS = 1500;
 export class AIMatcher implements JobMatcher {
   private readonly fallback = new DeterministicMatcher();
 
-  async match(job: Job): Promise<JobMatch> {
+  async match(job: NormalizedJob): Promise<JobMatch> {
     try {
       return await this.callOpenAI(job);
     } catch (err) {
@@ -40,15 +40,12 @@ export class AIMatcher implements JobMatcher {
     }
   }
 
-  private async callOpenAI(job: Job): Promise<JobMatch> {
+  private async callOpenAI(job: NormalizedJob): Promise<JobMatch> {
     const { OpenAI } = await import('openai');
     const client = new OpenAI({ apiKey: process.env['OPENAI_API_KEY'] });
 
-    const descSnippet = job.description
-      .replace(/<[^>]+>/g, ' ')  // strip HTML tags
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, DESCRIPTION_MAX_CHARS);
+    // `job.text` is already HTML-stripped by the normalize stage.
+    const descSnippet = job.text.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX_CHARS);
 
     const userMessage = `Job Title: ${job.title}\nCompany: ${job.company}\nLocation: ${job.location}\n\nDescription:\n${descSnippet}`;
 

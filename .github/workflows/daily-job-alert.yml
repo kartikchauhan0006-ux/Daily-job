@@ -17,7 +17,7 @@ jobs:
   run-job-alert:
     name: Fetch and Send Job Alert
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     permissions:
       contents: read
@@ -67,6 +67,15 @@ jobs:
           DATABASE_PATH: ./data/jobs.db
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           DEBUG: 'false'
+          # Pipeline tuning. Previously unset, so index.ts defaults applied
+          # silently; making them explicit means the digest size can be tuned
+          # without a code change.
+          MIN_SCORE_TO_SEND: '45'
+          MAX_JOBS_PER_EMAIL: '25'
+          MAX_JOBS_PER_COMPANY: '3'
+          RESERVE_INDIA_SLOTS: '8'
+          MAX_JOB_AGE_HOURS: '720'
+          HIMALAYAS_PAGES: '75'
         run: pnpm jobs:run
 
       # ── Persist the updated database ──────────────────────────────────────

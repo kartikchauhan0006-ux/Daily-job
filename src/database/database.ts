@@ -5,6 +5,11 @@ import { runMigrations } from './migrations.js';
 import { logger } from '../utils/logger.js';
 import type { RankedJob } from '../types.js';
 
+/** Sent jobs are remembered this long, so an open role is never re-sent. */
+const SENT_RETENTION_DAYS = 120;
+/** Unsent sightings are bookkeeping only — discard them sooner. */
+const SEEN_RETENTION_DAYS = 45;
+
 function getDbPath(): string {
   return process.env['DATABASE_PATH'] ?? path.join(process.cwd(), 'data', 'jobs.db');
 }
@@ -35,13 +40,31 @@ export function jobExists(db: Database.Database, id: string): boolean {
   return row !== undefined;
 }
 
+/**
+ * IDs of jobs that were actually emailed.
+ *
+ * The deduplicator used to suppress any job present in the table at all, so a
+ * job that scored below the threshold, or that ranked outside the per-email
+ * cap, was written to the DB on its first sighting and never reconsidered.
+ * Suppression is now keyed on `sent_at`, so only genuinely delivered jobs are
+ * excluded and everything else stays eligible.
+ */
+export function sentJobIds(db: Database.Database): Set<string> {
+  const rows = db.prepare('SELECT id FROM jobs WHERE sent_at IS NOT NULL').all() as Array<{ id: string }>;
+  return new Set(rows.map((r) => r.id));
+}
+
 export function upsertJob(db: Database.Database, job: RankedJob): void {
   const now = new Date().toISOString();
   db.prepare(`
-    INSERT INTO jobs (id, title, company, location, url, source, posted_at, first_seen_at, match_score, sent_at)
-    VALUES (@id, @title, @company, @location, @url, @source, @posted_at, @first_seen_at, @match_score, NULL)
+    INSERT INTO jobs (id, title, company, location, url, source, posted_at, first_seen_at, match_score, times_seen, sent_at)
+    VALUES (@id, @title, @company, @location, @url, @source, @posted_at, @first_seen_at, @match_score, 1, NULL)
     ON CONFLICT(id) DO UPDATE SET
-      match_score = excluded.match_score
+      match_score = excluded.match_score,
+      -- Keep the freshest URL/location; a re-listed role often moves.
+      url         = excluded.url,
+      location    = excluded.location,
+      times_seen  = times_seen + 1
   `).run({
     id: job.id,
     title: job.title,
@@ -72,12 +95,33 @@ export function markSent(db: Database.Database, ids: string[]): void {
  * Remove sent jobs older than 30 days to keep the DB file small.
  * This is safe because sent jobs are excluded from future emails anyway.
  */
+/**
+ * Keep the DB file small.
+ *
+ * Sent jobs are retained for SENT_RETENTION_DAYS — long enough that a
+ * still-open role is not re-sent, but bounded. Unsent sightings are only
+ * bookkeeping and can be discarded much sooner; they stay eligible either way.
+ */
 export function pruneOldJobs(db: Database.Database): void {
-  const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  const result = db
+  const sentCutoff = new Date(Date.now() - SENT_RETENTION_DAYS * 86_400_000).toISOString();
+  const seenCutoff = new Date(Date.now() - SEEN_RETENTION_DAYS * 86_400_000).toISOString();
+
+  const sent = db
     .prepare(`DELETE FROM jobs WHERE sent_at IS NOT NULL AND sent_at < ?`)
-    .run(cutoff);
-  if (result.changes > 0) {
-    logger.info('Pruned %d old sent jobs from database', result.changes);
+    .run(sentCutoff);
+  const seen = db
+    .prepare(`DELETE FROM jobs WHERE sent_at IS NULL AND first_seen_at < ?`)
+    .run(seenCutoff);
+
+  if (sent.changes + seen.changes > 0) {
+    logger.info('Pruned %d sent and %d unsent job records', sent.changes, seen.changes);
   }
+}
+
+/** Counts for the run summary. */
+export function jobCounts(db: Database.Database): { total: number; sent: number } {
+  const row = db
+    .prepare(`SELECT COUNT(*) AS total, COUNT(sent_at) AS sent FROM jobs`)
+    .get() as { total: number; sent: number };
+  return row;
 }

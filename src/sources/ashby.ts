@@ -1,8 +1,9 @@
 import type { Job, JobSource, AshbyJobBoardResponse, AshbyJob } from '../types.js';
 import { logger } from '../utils/logger.js';
+import { fetchJson, NOT_FOUND } from '../utils/fetchJson.js';
 
 const BASE_URL = 'https://api.ashbyhq.com/posting-api/job-board';
-const FETCH_TIMEOUT_MS = 12_000;
+const FETCH_TIMEOUT_MS = 20_000;
 const CONCURRENCY = 5;
 const BATCH_DELAY_MS = 500;
 
@@ -20,24 +21,15 @@ function toJob(raw: AshbyJob, company: string): Job {
 }
 
 async function fetchCompany(org: string): Promise<Job[]> {
-  const url = `${BASE_URL}/${org}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (res.status === 404) {
-      logger.debug('[ashby] 404 for org "%s" — skipping', org);
-      return [];
-    }
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} for org "${org}"`);
-    }
-    const data = (await res.json()) as AshbyJobBoardResponse;
-    return (data.jobs ?? []).map((job) => toJob(job, org));
-  } finally {
-    clearTimeout(timer);
+  const data = await fetchJson<AshbyJobBoardResponse>(`${BASE_URL}/${org}`, {
+    timeoutMs: FETCH_TIMEOUT_MS,
+    label: `ashby/${org}`,
+  });
+  if (data === NOT_FOUND) {
+    logger.debug('[ashby] 404 for org "%s" — skipping', org);
+    return [];
   }
+  return (data.jobs ?? []).map((job) => toJob(job, org));
 }
 
 export class AshbySource implements JobSource {

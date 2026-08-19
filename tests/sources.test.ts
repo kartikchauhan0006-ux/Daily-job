@@ -172,78 +172,124 @@ describe('GreenhouseSource', () => {
 // ── HimalayasSource ───────────────────────────────────────────────────────────
 
 describe('HimalayasSource', () => {
-  it('maps response to Job[] on success', async () => {
+  it('maps the real API shape to Job[]', async () => {
+    // Verified against the live API. The previous mock used `company: { name }`
+    // and `postedAt`, neither of which the API returns — which is exactly why
+    // the source threw on every request in production while its test passed.
     const mockResponse = {
+      offset: 0,
+      limit: 20,
+      totalCount: 1,
       jobs: [
         {
-          id: 'h1',
           title: 'React Frontend Engineer',
-          company: { name: 'HimaCo' },
-          location: 'Remote',
-          url: 'https://himalayas.app/jobs/h1',
-          applyUrl: 'https://himacо.com/apply',
-          descriptionHtml: '<p>Build with React.</p>',
-          postedAt: '2026-08-15T00:00:00Z',
-          employmentType: 'full-time',
+          companyName: 'HimaCo',
+          companySlug: 'himaco',
+          description: '<p>Build with React.</p>',
+          locationRestrictions: ['India'],
+          seniority: ['Mid-level'],
+          employmentType: 'Full Time',
+          categories: ['Frontend-Engineering'],
+          pubDate: 1787158810,
+          applicationLink: 'https://himalayas.app/companies/himaco/jobs/react-frontend-engineer',
+          guid: 'https://himalayas.app/companies/himaco/jobs/react-frontend-engineer',
         },
       ],
     };
 
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(mockResponse),
-      }),
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve(mockResponse) }),
     );
 
-    const source = new HimalayasSource();
-    const jobs = await source.fetchJobs();
+    const jobs = await new HimalayasSource(1).fetchJobs();
 
-    // 3 queries × 1 job each (same mock response)
-    expect(jobs.length).toBeGreaterThanOrEqual(1);
+    expect(jobs).toHaveLength(1);
     const job = jobs[0];
     expect(job?.title).toBe('React Frontend Engineer');
     expect(job?.company).toBe('HimaCo');
     expect(job?.source).toBe('himalayas');
-    expect(job?.location).toBe('Remote');
+    expect(job?.location).toBe('India');
+    expect(job?.locationRestrictions).toEqual(['India']);
     expect(job?.postedAt).toBeInstanceOf(Date);
+    expect(job?.url).toContain('himalayas.app');
   });
 
-  it('returns partial results when one query fails', async () => {
-    let callCount = 0;
+  it('derives the company from the slug when companyName is the "name" placeholder', () => {
+    // The live API returns the literal string "name" for many records. Left
+    // uncorrected this also corrupts dedup, which keys on company + title.
+    const mockResponse = {
+      offset: 0,
+      limit: 20,
+      totalCount: 1,
+      jobs: [
+        {
+          title: 'Senior Frontend Engineer',
+          companyName: 'name',
+          companySlug: 'included-health',
+          description: '<p>React.</p>',
+          pubDate: 1787158810,
+          guid: 'https://himalayas.app/x',
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve(mockResponse) }),
+    );
+
+    return new HimalayasSource(1).fetchJobs().then((jobs) => {
+      expect(jobs[0]?.company).toBe('Included Health');
+    });
+  });
+
+  it('stops paging on the first empty page', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({ jobs: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const jobs = await new HimalayasSource(10).fetchJobs();
+    expect(jobs).toHaveLength(0);
+    // Should not have burned all 10 page requests.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps earlier pages when a later page fails', async () => {
+    let call = 0;
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(() => {
-        callCount++;
-        if (callCount === 2) {
-          return Promise.resolve({ ok: false, status: 503 });
+        call++;
+        if (call === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.resolve({
+                jobs: [{ title: 'Frontend Engineer', companyName: 'A', guid: 'u', pubDate: 1 }],
+              }),
+          });
         }
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({ jobs: [] }),
-        });
+        return Promise.resolve({ ok: false, status: 503 });
       }),
     );
 
-    const source = new HimalayasSource();
-    // Should not throw — failed queries are caught internally
-    const jobs = await source.fetchJobs();
-    expect(Array.isArray(jobs)).toBe(true);
+    const jobs = await new HimalayasSource(2).fetchJobs();
+    expect(jobs).toHaveLength(1);
   });
 
-  it('handles empty jobs array gracefully', async () => {
+  it('skips records missing both companyName and companySlug', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
         ok: true,
-        json: () => Promise.resolve({ jobs: [] }),
+        status: 200,
+        json: () => Promise.resolve({ jobs: [{ title: 'Orphan role' }] }),
       }),
     );
-
-    const source = new HimalayasSource();
-    const jobs = await source.fetchJobs();
-    expect(jobs).toHaveLength(0);
+    expect(await new HimalayasSource(1).fetchJobs()).toHaveLength(0);
   });
 });
 
@@ -332,17 +378,19 @@ describe('RemoteOKSource', () => {
 // ── fetchAllJobs — error isolation ────────────────────────────────────────────
 
 describe('fetchAllJobs — error isolation', () => {
-  it('returns jobs from working sources even when one source fails', async () => {
-    let callCount = 0;
+  it('returns jobs from working sources even when one source throws', async () => {
+    // Keep the Himalayas page budget tiny; otherwise its retry/backoff across
+    // 75 pages dominates the test runtime.
+    process.env['HIMALAYAS_PAGES'] = '1';
 
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string) => {
-        callCount++;
-        // Remotive (the true public API, no company slug in URL) succeeds
-        if (String(url).includes('remotive.com')) {
+        const u = String(url);
+        if (u.includes('remotive.com')) {
           return Promise.resolve({
             ok: true,
+            status: 200,
             json: () =>
               Promise.resolve({
                 jobs: [
@@ -362,17 +410,17 @@ describe('fetchAllJobs — error isolation', () => {
               }),
           });
         }
-        // All other sources (Greenhouse, Lever, Ashby) fail
-        return Promise.reject(new Error('Network error'));
+        // Himalayas hard-fails; everything else 404s (a dead slug, not retried).
+        if (u.includes('himalayas.app')) return Promise.reject(new Error('Network error'));
+        return Promise.resolve({ ok: false, status: 404 });
       }),
     );
 
-    // Should not throw — error isolation via Promise.allSettled
     const jobs = await fetchAllJobs();
 
-    // At least the Remotive job should come through
     expect(jobs.length).toBeGreaterThan(0);
-    const remotiveJob = jobs.find((j) => j.source === 'remotive');
-    expect(remotiveJob).toBeDefined();
-  });
+    expect(jobs.find((j) => j.source === 'remotive')).toBeDefined();
+
+    delete process.env['HIMALAYAS_PAGES'];
+  }, 30_000);
 });
