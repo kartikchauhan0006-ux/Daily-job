@@ -85,3 +85,45 @@ describe('selectJobs', () => {
     expect(selected).toHaveLength(1);
   });
 });
+
+describe('selectJobs — location eligibility', () => {
+  it('reserves slots for NCR and other-India roles alike', () => {
+    // `india-other` needs relocation and scores lower than NCR, but it is
+    // still applicable — it must compete for the reserved slots rather than
+    // being treated like a US-only posting.
+    const foreign = Array.from({ length: 25 }, (_, i) =>
+      ranked({ matchScore: 95, company: `Foreign${i}`, location: 'Remote - United States' }),
+    );
+    const ncr = ranked({ matchScore: 50, company: 'OfBusiness', location: 'Gurgaon, India' });
+    const other = ranked({ matchScore: 49, company: 'Swiggy', location: 'Bengaluru, India' });
+    const remoteOpen = ranked({ matchScore: 48, company: 'Remote Co', location: 'Remote - Worldwide' });
+
+    const { selected } = selectJobs([...foreign, ncr, other, remoteOpen], {
+      minScore: 45,
+      maxJobs: 25,
+      maxPerCompany: 3,
+      reserveForEligible: 5,
+    });
+
+    for (const company of ['OfBusiness', 'Swiggy', 'Remote Co']) {
+      expect(selected.some((j) => j.company === company), company).toBe(true);
+    }
+  });
+
+  it('does not reserve slots for region-fenced or foreign on-site roles', () => {
+    const eu = ranked({ matchScore: 50, company: 'EuCo', location: 'Remote - Europe' });
+    const berlin = ranked({ matchScore: 50, company: 'BerlinCo', location: 'Berlin, Germany' });
+    const high = Array.from({ length: 25 }, (_, i) =>
+      ranked({ matchScore: 90, company: `Other${i}`, location: 'Remote - United States' }),
+    );
+    const { selected } = selectJobs([...high, eu, berlin], {
+      minScore: 45,
+      maxJobs: 25,
+      maxPerCompany: 3,
+      reserveForEligible: 5,
+    });
+    // Both are below the 25 higher-scoring jobs and get no reserved slot.
+    expect(selected.some((j) => j.company === 'EuCo')).toBe(false);
+    expect(selected.some((j) => j.company === 'BerlinCo')).toBe(false);
+  });
+});

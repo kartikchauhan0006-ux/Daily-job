@@ -1,8 +1,11 @@
 import type { NormalizedJob, FilterResult } from '../types.js';
 import { logger } from '../utils/logger.js';
 import { countDistinct, matchesAny } from '../utils/text.js';
+import { frontendSignalStrength } from '../ranking/jobRanker.js';
 import {
-  FRONTEND_MARKERS,
+  FRONTEND_STRONG,
+  FRONTEND_WEAK,
+  FRONTEND_GATE,
   FRONTEND_MARKER_WEAK,
   REJECT_NON_IC,
   REJECT_SENIORITY,
@@ -10,8 +13,7 @@ import {
   REJECT_DOMAIN_HARD,
   REJECT_DOMAIN_SOFT,
   TARGET_MIN_YOE,
-  TARGET_MAX_YOE,
-  YOE_REJECT_SLACK,
+  YOE_CEILING,
 } from '../config/profile.js';
 
 /**
@@ -23,10 +25,16 @@ import {
  * this stage only removes jobs that are definitively not applicable:
  *
  *   1. Not an individual-contributor role (manager, director, VP)
- *   2. Wrong seniority band (intern/junior, or staff/principal/architect)
+ *   2. Wrong seniority band — intern/junior/level-1, or staff/principal/architect
  *   3. Not an engineering role at all (recruiter, designer, PM, sales)
  *   4. A different engineering domain, AND no frontend signal to redeem it
  *   5. Years of experience unambiguously outside the target band
+ *   6. No real frontend evidence anywhere in title or description
+ *
+ * Note what is NOT rejected here: an off-stack framework (Vue, Svelte,
+ * Angular) is genuine frontend work and stays in the corpus. It is scored
+ * down by `FRAMEWORK_MISMATCH` in the ranker instead, so a JD reading
+ * "React, Vue or Angular" is not thrown away.
  */
 export function filterJob(job: NormalizedJob): FilterResult {
   const { titleLower, searchText } = job;
@@ -57,11 +65,11 @@ export function filterJob(job: NormalizedJob): FilterResult {
   // themselves with genuine frontend content.
   const softDomain = matchesAny(titleLower, REJECT_DOMAIN_SOFT);
   if (softDomain) {
-    const frontendSignals = countDistinct(searchText, FRONTEND_MARKERS);
-    if (frontendSignals < FRONTEND_MARKER_WEAK) {
+    const signal = frontendSignalStrength(searchText);
+    if (signal < FRONTEND_MARKER_WEAK) {
       return {
         passed: false,
-        reason: `adjacent domain (${softDomain.source}) with only ${frontendSignals} frontend signals`,
+        reason: `adjacent domain (${softDomain.source}) with frontend signal ${signal.toFixed(1)}`,
         bucket: 'adjacent-domain',
       };
     }
@@ -76,13 +84,20 @@ export function filterJob(job: NormalizedJob): FilterResult {
     };
   }
 
-  // A job must have at least *some* frontend signal somewhere, otherwise a
-  // pure Go backend role with a generic "Software Engineer" title slips in.
-  const signals = countDistinct(searchText, FRONTEND_MARKERS);
-  if (signals < 2) {
+  // A job must carry real frontend evidence, otherwise a pure Go backend role
+  // with a generic "Software Engineer" title slips in.
+  //
+  // The old rule was "any 2 markers from one flat list", and that list held
+  // `rest api`, `browser`, `graphql` and `web application` alongside `react`.
+  // A Kafka-and-Kubernetes posting that mentioned a REST API and a browser
+  // cleared it. Now one STRONG marker (react, redux, design system, ssr...)
+  // is enough on its own, and weak markers alone need to pile up.
+  const strong = countDistinct(searchText, FRONTEND_STRONG);
+  const weak = countDistinct(searchText, FRONTEND_WEAK);
+  if (strong < FRONTEND_GATE.minStrong && weak < FRONTEND_GATE.minWeak) {
     return {
       passed: false,
-      reason: `no frontend signal (${signals} markers)`,
+      reason: `no frontend signal (${strong} strong, ${weak} weak markers)`,
       bucket: 'no-frontend-signal',
     };
   }
@@ -112,14 +127,15 @@ export function titleIsPlausible(title: string): boolean {
  * True when ANY extracted experience requirement could plausibly fit.
  *
  * Rejects only when every requirement in the posting is clearly out of band,
- * with `YOE_REJECT_SLACK` of tolerance on the upper end — a 3–6 YOE engineer
- * is a fair applicant for a "7+ years" posting but not a "15+ years" one.
- * Postings with no stated requirement always pass.
+ * with `YOE_REJECT_SLACK` of tolerance on the upper end. At the current
+ * settings (target 3-5, slack 1) the ceiling is 6: a "6+ years" posting is a
+ * stretch that still gets a look and is scored down, while "7+ years" is
+ * dropped. Postings with no stated requirement always pass.
  */
 export function yoeCouldFit(job: Pick<NormalizedJob, 'yoe'>): boolean {
   if (job.yoe.length === 0) return true;
 
-  const ceiling = TARGET_MAX_YOE + YOE_REJECT_SLACK;
+  const ceiling = YOE_CEILING;
   return job.yoe.some((req) => {
     // Open-ended ("5+ years"): fits if the floor is within reach.
     if (req.max === undefined) return req.min <= ceiling;

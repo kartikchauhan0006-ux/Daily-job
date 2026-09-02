@@ -80,9 +80,33 @@ describe('classifySeniority', () => {
 });
 
 describe('classifyLocation', () => {
-  it('recognises India', () => {
-    expect(classifyLocation('bengaluru, india', '')).toBe('india');
-    expect(classifyLocation('gurgaon', '')).toBe('india');
+  it('separates the home metro from other Indian cities', () => {
+    // The candidate is based in Gurgaon, so NCR needs no relocation and
+    // Bengaluru does. A single flat `india` class could not express that.
+    expect(classifyLocation('gurgaon', '')).toBe('india-preferred');
+    expect(classifyLocation('noida, uttar pradesh', '')).toBe('india-preferred');
+    expect(classifyLocation('new delhi, india', '')).toBe('india-preferred');
+    expect(classifyLocation('bengaluru, india', '')).toBe('india-other');
+    expect(classifyLocation('hyderabad, telangana, india', '')).toBe('india-other');
+  });
+
+  it('treats country-level India with no city as relocation-risk', () => {
+    expect(classifyLocation('india', '')).toBe('india-other');
+  });
+
+  it('treats remote-from-India as remote-open, not relocation', () => {
+    // "Remote — India" means work from anywhere in India, i.e. from NCR.
+    expect(classifyLocation('remote, india', '')).toBe('remote-open');
+  });
+
+  it('keeps NCR preferred even when the posting is remote', () => {
+    expect(classifyLocation('remote — gurugram, india', '')).toBe('india-preferred');
+  });
+
+  it('recovers an NCR office named only in the description', () => {
+    expect(classifyLocation('san francisco, ca', 'our engineering hub is in gurgaon')).toBe(
+      'india-preferred',
+    );
   });
 
   it('distinguishes region-fenced remote from open remote', () => {
@@ -112,7 +136,7 @@ describe('normalizeJob', () => {
     };
     const job = normalizeJob(raw);
     expect(job.text).not.toContain('<p>');
-    expect(job.locationClass).toBe('india');
+    expect(job.locationClass).toBe('india-other');
     expect(job.seniority).toBe('senior');
     expect(job.yoe[0]).toMatchObject({ min: 4, max: 6 });
   });

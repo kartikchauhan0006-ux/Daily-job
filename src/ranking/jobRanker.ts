@@ -3,22 +3,27 @@ import { hasWord, countDistinct, matchesAny } from '../utils/text.js';
 import {
   TITLE_TIER1,
   TITLE_TIER2,
-  FRONTEND_MARKERS,
+  FRAMEWORK_MISMATCH,
+  FRONTEND_STRONG,
+  FRONTEND_WEAK,
   FRONTEND_MARKER_STRONG,
   FRONTEND_MARKER_WEAK,
   SKILLS,
+  SKILL_SATURATION,
   SKILL_PENALTIES,
+  DOMAIN_AFFINITY,
   ADJACENT_PENALTY,
   ADJACENT_PENALTY_POINTS,
+  MAX_PENALTY,
   TARGET_MIN_YOE,
   TARGET_MAX_YOE,
   WEIGHTS,
 } from '../config/profile.js';
 
 /**
- * Relevance scorer — 0–100, five weighted components plus penalties.
+ * Relevance scorer — 0–100, six weighted components plus penalties.
  *
- * Replaces the previous additive keyword tally. Two things changed materially:
+ * Replaces the previous additive keyword tally. The material differences:
  *
  *  - **Role fit is graded, not binary.** A tier-1 title ("Frontend Engineer")
  *    scores full marks outright. An ambiguous title ("Software Engineer",
@@ -28,18 +33,26 @@ import {
  *
  *  - **Every match is word-boundary aware and runs on stripped text**, so
  *    "vite" no longer matches "invite" and HTML attributes no longer score.
+ *
+ *  - **Frontend evidence is weighted, not counted.** "react" and "design
+ *    system" prove frontend work; "rest api" and "browser" appear in backend
+ *    postings too and are worth half as much.
+ *
+ *  - **Domain affinity is scored.** A trading, B2B-ops or internal-tools
+ *    product is one the résumé has shipped in, and now ranks above a generic
+ *    posting with the same stack.
  */
 export function scoreJob(job: NormalizedJob): JobMatch {
   const { titleLower, searchText } = job;
   const reasons: string[] = [];
 
-  const frontendSignals = countDistinct(searchText, FRONTEND_MARKERS);
+  const frontendSignals = frontendSignalStrength(searchText);
 
-  // ── 1. Role fit (0–30) ─────────────────────────────────────────────────────
+  // ── 1. Role fit ────────────────────────────────────────────────────────────
   const { role, roleReason } = scoreRole(titleLower, frontendSignals);
   reasons.push(roleReason);
 
-  // ── 2. Skills (0–30) ───────────────────────────────────────────────────────
+  // ── 2. Skills ──────────────────────────────────────────────────────────────
   const { skills, matchedSkills, penalty, penalisedTerms } = scoreSkills(searchText);
   if (matchedSkills.length > 0) {
     reasons.push(`Stack match: ${matchedSkills.slice(0, 8).join(', ')}`);
@@ -48,39 +61,55 @@ export function scoreJob(job: NormalizedJob): JobMatch {
     reasons.push(`Off-profile stack: ${penalisedTerms.join(', ')}`);
   }
 
-  // ── 3. Seniority + experience fit (0–20) ───────────────────────────────────
+  // ── 3. Seniority + experience fit ──────────────────────────────────────────
   const { seniority, seniorityReason } = scoreSeniority(job);
   if (seniorityReason) reasons.push(seniorityReason);
 
-  // ── 4. Location eligibility (0–15) ─────────────────────────────────────────
+  // ── 4. Location eligibility ────────────────────────────────────────────────
   const { location, locationReason } = scoreLocation(job.locationClass);
   reasons.push(locationReason);
 
-  // ── 5. Recency (0–5) ───────────────────────────────────────────────────────
+  // ── 5. Domain affinity ─────────────────────────────────────────────────────
+  const { domain, domainReason } = scoreDomain(searchText);
+  if (domainReason) reasons.push(domainReason);
+
+  // ── 6. Recency ─────────────────────────────────────────────────────────────
   const { recency, recencyReason } = scoreRecency(job.postedAt);
   if (recencyReason) reasons.push(recencyReason);
 
-  // An adjacent-discipline title (React Native, mobile, backend) is a real but
-  // secondary fit; deduct so it can still appear without displacing web roles.
-  let totalPenalty = penalty;
-  const adjacent = matchesAny(titleLower, ADJACENT_PENALTY);
-  if (adjacent) {
-    totalPenalty += ADJACENT_PENALTY_POINTS;
-    reasons.push('Adjacent discipline rather than core web frontend');
-  }
+  // ── Penalties ──────────────────────────────────────────────────────────────
+  const { total: totalPenalty, notes } = scorePenalties(titleLower, penalty);
+  reasons.push(...notes);
 
   const breakdown: ScoreBreakdown = {
     role,
     skills,
     seniority,
     location,
+    domain,
     recency,
     penalty: totalPenalty,
   };
-  const raw = role + skills + seniority + location + recency + totalPenalty;
+  const raw = role + skills + seniority + location + domain + recency + totalPenalty;
   const score = Math.max(0, Math.min(100, Math.round(raw)));
 
   return { score, matchedSkills, reasons, breakdown };
+}
+
+// ── Frontend evidence ─────────────────────────────────────────────────────────
+
+/**
+ * Weighted count of frontend evidence in the text: a strong marker is worth
+ * 1.0, a weak one 0.5.
+ *
+ * The old version counted one flat list, so a Go services posting scored the
+ * same two "frontend signals" for saying "REST API" and "browser" as a real
+ * React posting did for saying "React" and "Redux".
+ */
+export function frontendSignalStrength(searchText: string): number {
+  const strong = countDistinct(searchText, FRONTEND_STRONG);
+  const weak = countDistinct(searchText, FRONTEND_WEAK);
+  return strong + weak * 0.5;
 }
 
 // ── Role fit ──────────────────────────────────────────────────────────────────
@@ -101,8 +130,8 @@ function scoreRole(title: string, frontendSignals: number): { role: number; role
       role,
       roleReason:
         frontendSignals >= FRONTEND_MARKER_STRONG
-          ? `Generic title, but description is frontend-heavy (${frontendSignals} signals)`
-          : `Generic title with ${frontendSignals} frontend signal(s) in the description`,
+          ? `Generic title, but description is frontend-heavy (signal ${frontendSignals.toFixed(1)})`
+          : `Generic title with limited frontend evidence (signal ${frontendSignals.toFixed(1)})`,
     };
   }
 
@@ -111,13 +140,13 @@ function scoreRole(title: string, frontendSignals: number): { role: number; role
     const evidence = Math.min(1, frontendSignals / (FRONTEND_MARKER_STRONG * 1.5));
     return {
       role: max * 0.5 * evidence,
-      roleReason: `Unconventional title, frontend-heavy description (${frontendSignals} signals)`,
+      roleReason: `Unconventional title, frontend-heavy description (signal ${frontendSignals.toFixed(1)})`,
     };
   }
 
   return {
     role: frontendSignals >= FRONTEND_MARKER_WEAK ? max * 0.15 : 0,
-    roleReason: `Weak role match (${frontendSignals} frontend signals)`,
+    roleReason: `Weak role match (signal ${frontendSignals.toFixed(1)})`,
   };
 }
 
@@ -142,9 +171,8 @@ function scoreSkills(searchText: string): {
 
   // Normalise against a realistic ceiling rather than the theoretical maximum,
   // so a solid React/TypeScript/Next.js posting reaches full marks without
-  // having to name all 25 tracked technologies.
-  const SATURATION = 34;
-  const skills = Math.min(WEIGHTS.skills, (earned / SATURATION) * WEIGHTS.skills);
+  // having to name all the tracked technologies.
+  const skills = Math.min(WEIGHTS.skills, (earned / SKILL_SATURATION) * WEIGHTS.skills);
 
   let penalty = 0;
   const penalisedTerms: string[] = [];
@@ -156,7 +184,38 @@ function scoreSkills(searchText: string): {
     }
   }
 
-  return { skills, matchedSkills, penalty: Math.max(-15, penalty), penalisedTerms };
+  return { skills, matchedSkills, penalty, penalisedTerms };
+}
+
+// ── Penalties ─────────────────────────────────────────────────────────────────
+
+/**
+ * Off-profile stack penalties, adjacent-discipline penalties and framework
+ * mismatch, clamped as a whole so a single bad posting cannot drive the score
+ * negative on its own.
+ */
+function scorePenalties(title: string, stackPenalty: number): { total: number; notes: string[] } {
+  const notes: string[] = [];
+  let total = stackPenalty;
+
+  // An adjacent-discipline title (React Native, mobile, backend) is a real but
+  // secondary fit; deduct so it can still appear without displacing web roles.
+  if (matchesAny(title, ADJACENT_PENALTY)) {
+    total += ADJACENT_PENALTY_POINTS;
+    notes.push('Adjacent discipline rather than core web frontend');
+  }
+
+  // A framework the résumé cannot claim. Still frontend work, so never
+  // rejected — but it must not outrank an equivalent React posting.
+  for (const { pattern, points, label } of FRAMEWORK_MISMATCH) {
+    if (pattern.test(title)) {
+      total += points;
+      notes.push(`${label} rather than React — off-stack framework`);
+      break;
+    }
+  }
+
+  return { total: Math.max(MAX_PENALTY, total), notes };
 }
 
 // ── Seniority + experience ────────────────────────────────────────────────────
@@ -196,7 +255,7 @@ function scoreSeniority(job: NormalizedJob): { seniority: number; seniorityReaso
   };
 }
 
-/** 1.0 when the requirement sits inside [3,6]; decays as it drifts away. */
+/** 1.0 when the requirement sits inside the target band; decays as it drifts. */
 function yoeOverlap(min: number, max: number | undefined): number {
   const hi = max ?? min + 4;
   const overlap = Math.min(TARGET_MAX_YOE, hi) - Math.max(TARGET_MIN_YOE, min);
@@ -208,9 +267,17 @@ function yoeOverlap(min: number, max: number | undefined): number {
 
 // ── Location ──────────────────────────────────────────────────────────────────
 
+/**
+ * Fit per location class, for a candidate based in Gurgaon (Delhi NCR).
+ *
+ * The gap between `india-preferred` and `india-other` is the relocation cost:
+ * both are applicable, but an NCR role should win a digest slot over an
+ * otherwise identical Bengaluru one.
+ */
 const LOCATION_FIT: Record<LocationClass, { fit: number; label: string }> = {
-  india: { fit: 1.0, label: 'Based in India' },
+  'india-preferred': { fit: 1.0, label: 'In Delhi NCR — no relocation' },
   'remote-open': { fit: 0.95, label: 'Remote, open to India' },
+  'india-other': { fit: 0.8, label: 'In India, outside NCR — relocation' },
   'remote-unspecified': { fit: 0.6, label: 'Remote, region unspecified' },
   unknown: { fit: 0.45, label: 'Location unknown' },
   'remote-restricted': { fit: 0.15, label: 'Remote but fenced to another region' },
@@ -220,6 +287,40 @@ const LOCATION_FIT: Record<LocationClass, { fit: number; label: string }> = {
 function scoreLocation(cls: LocationClass): { location: number; locationReason: string } {
   const { fit, label } = LOCATION_FIT[cls];
   return { location: WEIGHTS.location * fit, locationReason: label };
+}
+
+// ── Domain affinity ───────────────────────────────────────────────────────────
+
+/**
+ * Reward postings in an industry or product shape the résumé has real bullets
+ * for — B2B/supply-chain ops, internal tools and dashboards, fintech/trading,
+ * healthcare, edtech, content/SEO web.
+ *
+ * A single incidental term earns half the domain weight; two or more earn all
+ * of it, scaled by how well that domain matches the résumé.
+ */
+function scoreDomain(searchText: string): { domain: number; domainReason: string } {
+  let bestValue = 0;
+  let bestKey = '';
+
+  for (const { key, terms, affinity } of DOMAIN_AFFINITY) {
+    const hits = countDistinct(searchText, terms);
+    if (hits === 0) continue;
+    const value = affinity * Math.min(1, hits / 2);
+    if (value > bestValue) {
+      bestValue = value;
+      bestKey = key;
+    }
+  }
+
+  if (bestValue === 0) {
+    return { domain: 0, domainReason: '' };
+  }
+
+  return {
+    domain: WEIGHTS.domain * bestValue,
+    domainReason: `Domain experience: ${bestKey.replace(/-/g, ' ')}`,
+  };
 }
 
 // ── Recency ───────────────────────────────────────────────────────────────────
@@ -233,6 +334,37 @@ function scoreRecency(postedAt: Date | undefined): { recency: number; recencyRea
   if (days <= 7) return { recency: WEIGHTS.recency * 0.8, recencyReason: 'Posted this week' };
   if (days <= 21) return { recency: WEIGHTS.recency * 0.5, recencyReason: '' };
   return { recency: 0, recencyReason: '' };
+}
+
+// ── Deterministic-only components ─────────────────────────────────────────────
+
+/**
+ * The components an LLM is *not* allowed to judge: seniority band, location
+ * eligibility and recency, plus penalties.
+ *
+ * Exposed for `AIMatcher`, which previously replaced the entire score with a
+ * model's opinion — discarding every India-eligibility and experience-band
+ * rule in this file, and returning no breakdown at all.
+ */
+export function deterministicComponents(job: NormalizedJob): {
+  seniority: number;
+  location: number;
+  recency: number;
+  penalty: number;
+  reasons: string[];
+} {
+  const { seniority, seniorityReason } = scoreSeniority(job);
+  const { location, locationReason } = scoreLocation(job.locationClass);
+  const { recency, recencyReason } = scoreRecency(job.postedAt);
+  const { penalty: stackPenalty, penalisedTerms } = scoreSkills(job.searchText);
+  const { total: penalty, notes } = scorePenalties(job.titleLower, stackPenalty);
+
+  const reasons = [seniorityReason, locationReason, recencyReason, ...notes].filter(Boolean);
+  if (penalisedTerms.length > 0) {
+    reasons.push(`Off-profile stack: ${penalisedTerms.join(', ')}`);
+  }
+
+  return { seniority, location, recency, penalty, reasons };
 }
 
 // ── Batch ─────────────────────────────────────────────────────────────────────

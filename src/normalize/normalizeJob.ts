@@ -2,6 +2,7 @@ import type { Job, NormalizedJob, LocationClass, SeniorityBand, YoeRequirement }
 import { stripHtml, hasAnyWord, hasWord } from '../utils/text.js';
 import {
   INDIA_TOKENS,
+  INDIA_PREFERRED_TOKENS,
   REMOTE_TOKENS,
   REMOTE_OPEN_TOKENS,
   REMOTE_RESTRICTED_TOKENS,
@@ -128,17 +129,35 @@ export function classifySeniority(title: string, text: string): SeniorityBand {
 // ── Location eligibility ──────────────────────────────────────────────────────
 
 /**
- * Classify a posting by whether an India-based candidate can realistically
- * apply. The old ranker gave a flat +10 to anything containing the word
- * "remote" — which is nearly every JD — and never distinguished
- * "Remote - India" from "Remote - US only".
+ * Classify a posting by how applicable its location is to a candidate based in
+ * Gurgaon (Delhi NCR).
+ *
+ * Two generations of fixes live here. First, the old ranker gave a flat +10 to
+ * anything containing the word "remote" — which is nearly every JD — and never
+ * distinguished "Remote - India" from "Remote - US only". Second, everything
+ * in India then collapsed into one class, so an on-site Bengaluru role scored
+ * identically to an on-site Gurgaon one despite requiring a house move.
+ *
+ * The India branch now answers "do I have to relocate?":
+ *
+ *   NCR city named            -> india-preferred  (home metro, no move)
+ *   India + remote, no city   -> remote-open      (work from NCR)
+ *   another Indian city       -> india-other      (relocation)
+ *   India, no city, on-site   -> india-other      (assume relocation)
  */
 export function classifyLocation(location: string, text: string): LocationClass {
   const inIndia = hasAnyWord(location, INDIA_TOKENS);
-  if (inIndia) return 'india';
-
   const remoteInLocation = hasAnyWord(location, REMOTE_TOKENS);
   const onsiteOnly = ONSITE_ONLY_TOKENS.some((t) => text.includes(t));
+
+  if (inIndia) {
+    // The home metro wins outright, remote or not.
+    if (hasAnyWord(location, INDIA_PREFERRED_TOKENS)) return 'india-preferred';
+    // "Remote — India" with no city attached is remote-from-anywhere, which
+    // for this candidate is as good as NCR and better than relocating.
+    if (remoteInLocation && !onsiteOnly) return 'remote-open';
+    return 'india-other';
+  }
 
   if (remoteInLocation && !onsiteOnly) {
     // "Remote" with an explicit region fence
@@ -151,9 +170,11 @@ export function classifyLocation(location: string, text: string): LocationClass 
     return 'remote-unspecified';
   }
 
-  // Not remote and not India → a physical office abroad
+  // Not remote and not India -> a physical office abroad, unless the
+  // description reveals an India presence.
   if (location.trim().length > 0 && !/\b(unknown|n\/a|multiple)\b/.test(location)) {
-    if (hasWord(text, 'india')) return 'india';
+    if (hasAnyWord(text, INDIA_PREFERRED_TOKENS)) return 'india-preferred';
+    if (hasWord(text, 'india')) return 'india-other';
     return 'onsite-foreign';
   }
 

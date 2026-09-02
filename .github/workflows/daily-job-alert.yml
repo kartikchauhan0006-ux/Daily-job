@@ -70,7 +70,7 @@ jobs:
           # Pipeline tuning. Previously unset, so index.ts defaults applied
           # silently; making them explicit means the digest size can be tuned
           # without a code change.
-          MIN_SCORE_TO_SEND: '45'
+          MIN_SCORE_TO_SEND: '50'
           MAX_JOBS_PER_EMAIL: '25'
           MAX_JOBS_PER_COMPANY: '3'
           RESERVE_INDIA_SLOTS: '8'

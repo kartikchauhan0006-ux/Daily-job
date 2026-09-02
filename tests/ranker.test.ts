@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { scoreJob, scoreJobs } from '../src/ranking/jobRanker.js';
+import { scoreJob, scoreJobs, frontendSignalStrength } from '../src/ranking/jobRanker.js';
 import { normalizeJob } from '../src/normalize/normalizeJob.js';
 import type { Job } from '../src/types.js';
 
@@ -70,14 +70,28 @@ describe('scoreJob — location eligibility', () => {
 
   it('ranks an India role above an equivalent foreign on-site role', () => {
     const jd = 'React and TypeScript, 4-6 years of experience.';
-    const india = scoreJob(makeJob({ location: 'Gurgaon, India', description: jd }));
+    const india = scoreJob(makeJob({ location: 'Gurgaon, India', description: jd }));  // NCR
     const foreign = scoreJob(makeJob({ location: 'Berlin, Germany', description: jd }));
     expect(india.score).toBeGreaterThan(foreign.score);
   });
 
   it('treats structured locationRestrictions as authoritative', () => {
     const job = makeJob({ location: 'Remote', locationRestrictions: ['India'] });
-    expect(job.locationClass).toBe('india');
+    expect(job.locationClass).toBe('remote-open');
+  });
+
+  it('ranks an NCR role above an equivalent role in another Indian city', () => {
+    const jd = 'React and TypeScript, 4-5 years of experience.';
+    const ncr = scoreJob(makeJob({ location: 'Gurgaon, Haryana', description: jd }));
+    const other = scoreJob(makeJob({ location: 'Bengaluru, Karnataka', description: jd }));
+    expect(ncr.score).toBeGreaterThan(other.score);
+  });
+
+  it('still ranks a non-NCR Indian role above a US-only remote one', () => {
+    const jd = 'React and TypeScript, 4-5 years of experience.';
+    const other = scoreJob(makeJob({ location: 'Bengaluru, Karnataka', description: jd }));
+    const usOnly = scoreJob(makeJob({ location: 'Remote - United States', description: jd }));
+    expect(other.score).toBeGreaterThan(usOnly.score);
   });
 });
 
@@ -173,5 +187,170 @@ describe('scoreJobs (batch)', () => {
 
   it('preserves input length', () => {
     expect(scoreJobs([makeJob(), makeJob(), makeJob()])).toHaveLength(3);
+  });
+});
+
+// ── Framework mismatch ────────────────────────────────────────────────────────
+
+describe('scoreJob — off-stack frameworks', () => {
+  it('scores an Angular role below an equivalent React role', () => {
+    // React is the core stack; Angular is not on the résumé at all. These used
+    // to be indistinguishable — both were tier-1 titles worth full role marks.
+    const jd = 'Build our web application. 4 years of experience.';
+    const react = scoreJob(makeJob({ title: 'Senior React Engineer', description: jd }));
+    const angular = scoreJob(makeJob({ title: 'Senior Angular Developer', description: jd }));
+    expect(angular.score).toBeLessThan(react.score);
+  });
+
+  it('penalises every off-stack framework equally', () => {
+    // Angular briefly carried a lighter penalty than Vue/Svelte, justified by a
+    // "Familiar: Angular" line on the résumé. That claim is gone, so the three
+    // are now off-stack on identical terms.
+    const jd = 'Build our web application. 4 years of experience.';
+    const angular = scoreJob(makeJob({ title: 'Angular Developer', description: jd }));
+    const vue = scoreJob(makeJob({ title: 'Vue.js Developer', description: jd }));
+    const svelte = scoreJob(makeJob({ title: 'Svelte Developer', description: jd }));
+    expect(vue.breakdown!.penalty).toBe(angular.breakdown!.penalty);
+    expect(svelte.breakdown!.penalty).toBe(angular.breakdown!.penalty);
+  });
+
+  it('gives an Angular JD no skill credit', () => {
+    // Angular used to appear in RESUME_SKILLS, so an Angular posting earned a
+    // skill point while its title was simultaneously being penalised.
+    const result = scoreJob(
+      makeJob({ title: 'Frontend Engineer', description: 'Angular, RxJS and TypeScript.' }),
+    );
+    expect(result.matchedSkills).not.toContain('angular');
+  });
+
+  it('explains the mismatch in the reasons', () => {
+    const result = scoreJob(makeJob({ title: 'Vue.js Engineer', description: 'Vue and TypeScript.' }));
+    expect(result.reasons.some((r) => /off-stack framework/i.test(r))).toBe(true);
+  });
+
+  it('does not penalise a React role that merely mentions Vue in the body', () => {
+    // The penalty is title-scoped, so "React (Vue experience a plus)" in the
+    // description must not cost anything.
+    const jd = 'React and TypeScript. Vue experience is a plus. 4 years.';
+    const withVue = scoreJob(makeJob({ title: 'Frontend Engineer', description: jd }));
+    const without = scoreJob(
+      makeJob({ title: 'Frontend Engineer', description: 'React and TypeScript. 4 years.' }),
+    );
+    expect(withVue.breakdown?.penalty).toBe(without.breakdown?.penalty);
+  });
+});
+
+// ── Testing is no longer scored ───────────────────────────────────────────────
+
+describe('scoreJob — testing requirements are not scored', () => {
+  it('awards no skill points for test tooling', () => {
+    const result = scoreJob(
+      makeJob({
+        description: 'React and TypeScript. Jest, Testing Library, Playwright, Cypress, Vitest.',
+      }),
+    );
+    for (const term of ['jest', 'vitest', 'testing library', 'playwright']) {
+      expect(result.matchedSkills, term).not.toContain(term);
+    }
+  });
+
+  it('does not rank a test-heavy JD above an equivalent one without it', () => {
+    // A posting that demands ownership of a test suite is not a better match
+    // for this résumé, so it must not outscore the same role without it.
+    const base = 'React, TypeScript and Next.js. 4 years of experience.';
+    const plain = scoreJob(makeJob({ description: base }));
+    const testy = scoreJob(
+      makeJob({ description: `${base} You will own our Jest and Playwright suites.` }),
+    );
+    expect(testy.breakdown!.skills).toBe(plain.breakdown!.skills);
+  });
+});
+
+// ── Domain affinity ───────────────────────────────────────────────────────────
+
+describe('scoreJob — domain affinity', () => {
+  const BASE = 'React and TypeScript, 4 years of experience.';
+
+  it('rewards a domain the résumé has shipped in', () => {
+    const generic = scoreJob(makeJob({ description: BASE }));
+    const onProfile = scoreJob(
+      makeJob({
+        description: `${BASE} You will own our B2B supply chain procurement platform.`,
+      }),
+    );
+    expect(onProfile.score).toBeGreaterThan(generic.score);
+    expect(onProfile.breakdown?.domain).toBeGreaterThan(0);
+    expect(generic.breakdown?.domain).toBe(0);
+  });
+
+  it('recognises internal tools and dashboards', () => {
+    const result = scoreJob(
+      makeJob({ description: `${BASE} Build internal tools: admin panel, CRM and dashboard.` }),
+    );
+    expect(result.reasons.some((r) => /internal tools/i.test(r))).toBe(true);
+  });
+
+  it('recognises fintech and trading', () => {
+    const result = scoreJob(
+      makeJob({ description: `${BASE} Our trading platform handles derivatives and market data.` }),
+    );
+    expect(result.breakdown?.domain).toBeGreaterThan(0);
+    expect(result.reasons.some((r) => /fintech trading/i.test(r))).toBe(true);
+  });
+
+  it('scales a single incidental mention below a genuine domain match', () => {
+    const oneHit = scoreJob(makeJob({ description: `${BASE} We serve healthcare clients.` }));
+    const realMatch = scoreJob(
+      makeJob({
+        description: `${BASE} A healthcare product for patient records and clinical workflows.`,
+      }),
+    );
+    expect(realMatch.breakdown!.domain).toBeGreaterThan(oneHit.breakdown!.domain);
+  });
+
+  it('caps the domain component at its weight', () => {
+    const result = scoreJob(
+      makeJob({
+        description:
+          `${BASE} A B2B supply chain procurement logistics ERP inventory warehouse ` +
+          'commerce distribution platform with dashboards and a CRM.',
+      }),
+    );
+    expect(result.breakdown!.domain).toBeLessThanOrEqual(8);
+  });
+});
+
+// ── Weighted frontend evidence ────────────────────────────────────────────────
+
+describe('frontendSignalStrength', () => {
+  it('weighs a strong marker above a weak one', () => {
+    // "react" proves frontend work; "rest api" appears in backend postings too.
+    expect(frontendSignalStrength('we use react')).toBe(1);
+    expect(frontendSignalStrength('we expose a rest api')).toBe(0.5);
+  });
+
+  it('separates a real frontend JD from a backend JD with weak vocabulary', () => {
+    const frontend = frontendSignalStrength('react redux design system next.js tailwind');
+    const backend = frontendSignalStrength('rest api browser graphql web application');
+    expect(frontend).toBeGreaterThan(backend);
+  });
+
+  it('counts distinct markers, not repetitions', () => {
+    expect(frontendSignalStrength('react react react')).toBe(1);
+  });
+});
+
+// ── Penalty clamp ─────────────────────────────────────────────────────────────
+
+describe('scoreJob — penalty clamp', () => {
+  it('never lets penalties run past the configured floor', () => {
+    const result = scoreJob(
+      makeJob({
+        title: 'Backend Vue Mobile Engineer',
+        description: 'PHP WordPress jQuery Salesforce SharePoint .NET AngularJS legacy stack.',
+      }),
+    );
+    expect(result.breakdown!.penalty).toBeGreaterThanOrEqual(-20);
+    expect(result.score).toBeGreaterThanOrEqual(0);
   });
 });

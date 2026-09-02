@@ -56,7 +56,13 @@ function renderJobCard(job: RankedJob): string {
   if (job.location) metaParts.push(escHtml(job.location));
   if (posted) metaParts.push(posted);
   metaParts.push(escHtml(job.source));
-  if (job.locationClass === 'remote-restricted' || job.locationClass === 'onsite-foreign') {
+  // Surface the location verdict rather than making the reader infer it from a
+  // free-text label like "Remote — Bengaluru, KA, IN".
+  if (job.locationClass === 'india-preferred') {
+    metaParts.push('<span style="color:#15803d;font-weight:600;">Delhi NCR</span>');
+  } else if (job.locationClass === 'india-other') {
+    metaParts.push('<span style="color:#a16207;">in India, relocation</span>');
+  } else if (job.locationClass === 'remote-restricted' || job.locationClass === 'onsite-foreign') {
     metaParts.push('<span style="color:#b45309;">may not be open to India</span>');
   }
 

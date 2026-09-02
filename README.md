@@ -2,7 +2,8 @@
 
 A production-ready TypeScript/Node.js bot that runs daily via GitHub Actions, fetches
 frontend/React job postings from multiple public job APIs, filters and scores them against
-a 3–6 YOE frontend engineer profile, and sends a clean HTML email digest via Resend.
+one specific résumé — a ~3.6 YOE React/TypeScript engineer based in Gurgaon (Delhi NCR) —
+and sends a clean HTML email digest via Resend.
 
 ---
 
@@ -15,7 +16,7 @@ a 3–6 YOE frontend engineer profile, and sends a clean HTML email digest via R
 3. **Filters** out only what is definitively inapplicable (non-IC, wrong
    seniority band, wrong engineering domain, non-engineering functions)
 4. **Scores** relevance 0–100 across role fit, stack, seniority, location
-   eligibility and recency
+   eligibility, domain affinity and recency
 5. **Ranks**, then **deduplicates** on a source-independent identity so the same
    role from two boards appears once
 6. **Selects** with a total cap, a per-company cap, and slots reserved for
@@ -41,7 +42,8 @@ location) is the one kept.
 ```
 src/
 ├── config/
-│   ├── profile.ts             # ★ Candidate profile — the single tuning surface
+│   ├── resume.ts              # ★ Résumé facts — skills, domains, career start
+│   ├── profile.ts             # ★ Turns those facts into rules, tokens, weights
 │   └── companies.ts           # Verified company slugs per ATS platform
 ├── sources/
 │   ├── JobSource.ts           # fetchAllJobs() + JobSource interface
@@ -60,7 +62,7 @@ src/
 ├── matching/
 │   ├── JobMatcher.ts          # Interface + factory (createMatcher)
 │   ├── deterministicMatcher.ts # Default — uses jobRanker, no API key needed
-│   └── aiMatcher.ts           # Optional OpenAI matcher
+│   └── aiMatcher.ts           # Optional hybrid OpenAI matcher
 ├── database/
 │   ├── database.ts            # SQLite open, upsert, markSent, pruneOld
 │   └── migrations.ts          # Versioned schema migrations
@@ -75,9 +77,11 @@ src/
 └── index.ts                   # Main orchestrator
 ```
 
-**Tuning lives in one file.** `src/config/profile.ts` holds the role families,
-skill weights, reject patterns, location tokens and score weights. Changing what
-counts as relevant should never mean editing pipeline code.
+**Tuning lives in two files, in order.** `src/config/resume.ts` holds the
+evidence — every skill with the résumé bullet that backs it, the domains
+actually shipped in, the career start date. `src/config/profile.ts` turns that
+into role families, reject patterns, location tokens and score weights.
+Changing what counts as relevant should never mean editing pipeline code.
 
 ---
 
@@ -111,8 +115,12 @@ Copy `.env.example` to `.env` and fill in:
 | `DATABASE_PATH` | No | SQLite path (default: `./data/jobs.db`) |
 | `OPENAI_API_KEY` | No | Enables AI-powered matching |
 | `DRY_RUN` | No | `true` to skip email (default: `false`) |
-| `MIN_SCORE_TO_SEND` | No | Minimum score for email inclusion (default: `30`) |
-| `MAX_JOBS_PER_EMAIL` | No | Maximum jobs per email (default: `20`) |
+| `MIN_SCORE_TO_SEND` | No | Minimum score for email inclusion (default: `50`) |
+| `MAX_JOBS_PER_EMAIL` | No | Maximum jobs per email (default: `25`) |
+| `MAX_JOBS_PER_COMPANY` | No | Per-company cap (default: `3`) |
+| `RESERVE_INDIA_SLOTS` | No | Slots held for India-applicable roles (default: `8`) |
+| `MAX_JOB_AGE_HOURS` | No | Freshness safety net (default: `720` = 30 days) |
+| `HIMALAYAS_PAGES` | No | Himalayas pages to walk, 20 per page (default: `75`) |
 | `DEBUG` | No | `true` for verbose logs (default: `false`) |
 
 ---
@@ -146,44 +154,79 @@ scorer does. It removes only what is definitively inapplicable:
 | Check | Examples removed |
 |---|---|
 | Not an individual contributor | Engineering Manager, Director, VP, Head of |
-| Wrong seniority band | Intern, New Grad, Junior, Staff Engineer, Principal, Architect |
-| Not an engineering role | Recruiter, Product Manager, Designer, Solutions Engineer |
+| Wrong seniority band | Intern, New Grad, Junior, **Software Engineer I / SDE-1**, Associate, Staff Engineer, Principal, Architect |
+| Not an engineering role | Recruiter, Product Manager, Designer, Solutions Engineer, **any Analyst, Coordinator, Specialist, Developer Advocate** |
 | Different engineering domain | Backend, Data, ML/AI, DevOps, QA, Security, C++, iOS, Android |
-| Adjacent domain with no frontend content | "Mobile Engineer" with <3 frontend signals |
-| Experience far out of band | "15+ years of experience" |
-| No frontend signal at all | A pure Go/Kubernetes role titled "Software Engineer" |
+| Adjacent domain with no frontend content | "Mobile Engineer" with a frontend signal below 3.0 |
+| Experience out of band | "7+ years of experience" (ceiling is 6) |
+| No real frontend evidence | A pure Go/Kubernetes role titled "Software Engineer" |
 
 Notably, **the job title no longer has to contain a frontend keyword.** A role
 titled "Software Engineer", "Full Stack Engineer" or "Product Engineer" whose
 description is React and TypeScript work is kept and scored on its merits.
 
+Off-stack frameworks are deliberately **not** filtered out. A "Vue.js Engineer"
+title is real frontend work and stays in the corpus — it is scored down by
+`FRAMEWORK_MISMATCH` instead, so a JD reading "React, Vue or Angular" is never
+thrown away.
+
 Experience parsing collects *every* requirement in the description and keeps the
-job if **any** of them could fit, with 3 years of slack on the upper bound. A
-stray "12+ years" in a long JD no longer disqualifies the posting.
+job if **any** of them could fit, with 1 year of slack on the upper bound of the
+3–5 target band. So "6+ years" is a stretch that still gets a look and is scored
+down, "7+ years" is dropped, and a stray "12+ years" in a long JD does not
+disqualify a posting that also says "3-5 years".
+
+**Frontend evidence is weighted, not counted.** A strong marker (`react`,
+`redux`, `design system`, `ssr`) is worth 1.0; a weak one (`rest api`,
+`browser`, `graphql`, `typescript`) is worth 0.5, because weak markers appear in
+backend postings too. One strong marker passes the gate on its own; weak markers
+alone need four. A flat count previously let a Go/Kafka posting through on
+"REST API" and "browser".
 
 ## How Relevance Scoring Works
 
-Each job scores 0–100 across five weighted components:
+Each job scores 0–100 across six weighted components:
 
 | Component | Weight | What it measures |
 |---|---|---|
-| **Role fit** | 28 | Graded, not binary — see below |
-| **Stack** | 27 | Weighted skill matches: React 10, TypeScript 9, Next.js 7, … |
-| **Seniority fit** | 17 | Title band (mid/senior best) plus stated YOE overlap with 3–6 |
-| **Location eligibility** | 23 | India 100%, remote-open 95%, unknown 45%, region-fenced 15%, foreign on-site 5% |
+| **Role fit** | 26 | Graded, not binary — see below |
+| **Stack** | 24 | Weighted skill matches: React 10, TypeScript 9, Next.js 7, … |
+| **Location eligibility** | 22 | See the table below |
+| **Seniority fit** | 15 | Title band (mid/senior best) plus stated YOE overlap with 3–5 |
+| **Domain affinity** | 8 | Industries the résumé has actually shipped in |
 | **Recency** | 5 | Full marks within 48h, decaying to 0 past ~3 weeks |
 
-Penalties are then subtracted: off-profile stacks (PHP, WordPress, jQuery,
-Salesforce) and adjacent disciplines in the title (React Native, mobile) so they
-can still appear without displacing core web roles.
+**Location eligibility** is scored for a candidate based in Gurgaon (Delhi NCR).
+The India split answers "do I have to relocate?":
+
+| Class | Fit | Meaning |
+|---|---|---|
+| `india-preferred` | 100% | Delhi NCR — home metro |
+| `remote-open` | 95% | Remote, open to India (includes "Remote — India") |
+| `india-other` | 80% | Another Indian city — relocation required |
+| `remote-unspecified` | 60% | Bare "Remote", no region stated |
+| `unknown` | 45% | Source provided no location |
+| `remote-restricted` | 15% | Remote but fenced to another region |
+| `onsite-foreign` | 5% | Physical office abroad |
+
+**Domain affinity** rewards postings in a product shape the résumé has bullets
+for — B2B/supply-chain ops, internal tools and dashboards/CRM, fintech and
+trading, healthcare, edtech, content/SEO web. A trading-platform frontend role
+now ranks above a generic one with the same stack.
+
+Penalties are then subtracted, clamped at `MAX_PENALTY`: off-profile stacks
+(PHP, WordPress, jQuery, Salesforce), adjacent disciplines in the title (React
+Native, mobile), and off-stack frameworks (Vue, Svelte, Ember and Angular, −8
+each — the résumé names no SPA framework other than React).
 
 **Role fit is graded in three tiers:**
 
-- **Tier 1** — the title proves it (`frontend`, `react`, `ui engineer`,
-  `web developer`, `design systems`) → full marks.
+- **Tier 1** — the title proves it *on this résumé* (`frontend`, `react`,
+  `next.js`, `ui engineer`, `web developer`, `design systems`) → full marks.
 - **Tier 2** — the title is ambiguous (`software engineer`, `full stack`,
-  `product engineer`, `SDE`, `member of technical staff`) → 40% baseline, the
-  rest earned by counting distinct frontend markers in the description.
+  `product engineer`, `SDE`, `member of technical staff`) or names an off-stack
+  framework (`vue`, `angular`, `svelte`) → 40% baseline, the rest earned by
+  frontend evidence in the description.
 - **Tier 3** — an unrecognised title still qualifies on overwhelming evidence.
 
 This is what recovers React roles whose titles never say "frontend". All keyword
@@ -195,11 +238,11 @@ does not match "invite", `react` does not match "reactive", `ios` does not match
 
 Qualifying jobs are chosen with three constraints:
 
-1. `MIN_SCORE_TO_SEND` (default 45)
+1. `MIN_SCORE_TO_SEND` (default 50)
 2. `MAX_JOBS_PER_COMPANY` (default 3) — one large board cannot fill the digest
-3. `RESERVE_INDIA_SLOTS` (default 8) — slots held for India-based or
-   India-open-remote roles, so high-scoring US-only postings cannot crowd out
-   applicable ones
+3. `RESERVE_INDIA_SLOTS` (default 8) — slots held for the three eligible
+   location classes (`india-preferred`, `india-other`, `remote-open`), so
+   high-scoring US-only postings cannot crowd out applicable ones
 
 **Nothing that qualifies is thrown away.** Suppression is keyed on `sent_at`, so
 a job that qualified but did not fit today stays eligible and carries over. The
@@ -207,17 +250,35 @@ email reports how many were held back.
 
 ## Configuring Job Preferences
 
-Edit **`src/config/profile.ts`** — it is the single tuning surface:
+Two files, in order. **`src/config/resume.ts`** holds the *evidence* — edit it
+when the résumé changes:
 
 | Constant | Controls |
 |---|---|
-| `TARGET_MIN_YOE` / `TARGET_MAX_YOE` | Experience band (default 3–6) |
+| `CAREER_START` | Career start date; `currentYoe()` derives from it |
+| `BASE_LOCATION` | Home city, which drives the NCR location split |
+| `RESUME_SKILLS` | Every skill, its proficiency tier, its points, and the résumé bullet backing it |
+| `RESUME_DOMAINS` | Industries shipped in, with affinity and evidence |
+
+**`src/config/profile.ts`** turns that evidence into behaviour — edit it to
+change how jobs are judged:
+
+| Constant | Controls |
+|---|---|
+| `TARGET_MIN_YOE` / `TARGET_MAX_YOE` / `YOE_REJECT_SLACK` | Experience band (3–5, ceiling 6) |
 | `TITLE_TIER1` / `TITLE_TIER2` | Which titles are certain vs. ambiguous |
-| `FRONTEND_MARKERS` | Signals that corroborate an ambiguous title |
-| `SKILLS` / `SKILL_PENALTIES` | Stack weights |
+| `FRONTEND_STRONG` / `FRONTEND_WEAK` / `FRONTEND_GATE` | Frontend evidence and the filter gate |
+| `FRAMEWORK_MISMATCH` | Penalty for off-stack frameworks |
+| `SKILLS` / `SKILL_PENALTIES` | Stack weights (SKILLS is derived from the résumé) |
+| `DOMAIN_AFFINITY` | Industry bonus (derived from the résumé) |
 | `REJECT_*` | Hard-reject patterns |
-| `INDIA_TOKENS`, `REMOTE_*_TOKENS` | Location eligibility |
+| `INDIA_PREFERRED_TOKENS` / `INDIA_OTHER_TOKENS` / `REMOTE_*_TOKENS` | Location eligibility |
 | `WEIGHTS` | Component weights (must sum to 100) |
+
+**After changing `WEIGHTS`, recalibrate `MIN_SCORE_TO_SEND`.** The weights
+change the whole score distribution, so the old threshold stops meaning what it
+meant. Run `pnpm jobs:search` and look at where the score distribution breaks
+before picking a new number.
 
 To widen or tighten the digest without touching code, adjust
 `MIN_SCORE_TO_SEND`. To add companies, add verified slugs to
@@ -248,10 +309,17 @@ That's it — the orchestrator picks it up automatically.
 
 ## Enabling AI Matching
 
-Set the `OPENAI_API_KEY` environment variable. The bot will automatically use
-`AIMatcher` (GPT-4o-mini) instead of the deterministic scorer.
+Set the `OPENAI_API_KEY` environment variable and the bot uses `AIMatcher`
+(GPT-4o-mini) for the relevance half of the score.
 
-If the OpenAI API call fails for any reason, the deterministic matcher is used
+**It is deliberately hybrid.** The model judges role fit, stack overlap and
+domain familiarity — 58 of the 100 points (`AI_JUDGED_WEIGHT`). Seniority band,
+location eligibility, recency and all penalties stay deterministic, so the model
+cannot overrule the India-eligibility or experience-band rules in
+`profile.ts`. Its system prompt is generated from `resume.ts`, so both scorers
+reason about the same candidate.
+
+If the OpenAI call fails for any reason, the fully deterministic matcher is used
 as a fallback — the bot always produces a result.
 
 ---

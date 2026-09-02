@@ -26,8 +26,19 @@ export interface Job {
 
 // ── Normalization stage ──────────────────────────────────────────────────────
 
+/**
+ * How applicable a posting's location is to a candidate based in Gurgaon
+ * (Delhi NCR).
+ *
+ * `india` used to be a single flat class, which meant an on-site Bengaluru
+ * role and an on-site Gurgaon role were indistinguishable to the scorer. The
+ * split is essentially "do I have to move": `india-preferred` is the home
+ * metro, `remote-open` is remote-from-anywhere (so also no move), and
+ * `india-other` is a different Indian city.
+ */
 export type LocationClass =
-  | 'india'
+  | 'india-preferred'
+  | 'india-other'
   | 'remote-open'
   | 'remote-unspecified'
   | 'remote-restricted'
@@ -80,6 +91,8 @@ export interface ScoreBreakdown {
   skills: number;
   seniority: number;
   location: number;
+  /** Affinity with an industry/product shape the resume has shipped in. */
+  domain: number;
   recency: number;
   penalty: number;
 }
@@ -91,6 +104,18 @@ export interface JobMatch {
   matchedSkills: string[];
   reasons: string[];
   breakdown?: ScoreBreakdown;
+}
+
+/**
+ * What the AI matcher is asked to return. It judges role/skill/domain
+ * relevance only — seniority, location and recency stay deterministic so an
+ * LLM cannot overrule India eligibility or the experience band.
+ */
+export interface AiRelevance {
+  /** 0-100 relevance on role fit, stack overlap and domain familiarity. */
+  relevance: number;
+  matchedSkills: string[];
+  reasons: string[];
 }
 
 export interface JobMatcher {

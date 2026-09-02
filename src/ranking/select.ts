@@ -1,8 +1,15 @@
 import type { RankedJob, LocationClass } from '../types.js';
 
-/** Location classes an India-based candidate can actually apply to. */
+/**
+ * Location classes an India-based candidate can actually apply to.
+ *
+ * Kept deliberately wide: `india-other` requires relocation and is scored
+ * lower than NCR, but it is still applicable, so it competes for the reserved
+ * slots rather than being treated like a US-only posting.
+ */
 const ELIGIBLE_CLASSES: ReadonlySet<LocationClass> = new Set<LocationClass>([
-  'india',
+  'india-preferred',
+  'india-other',
   'remote-open',
 ]);
 

@@ -217,3 +217,131 @@ describe('filterByFreshness', () => {
     expect(filterByFreshness([makeJob({ postedAt: new Date('nonsense') })], 48)).toHaveLength(1);
   });
 });
+
+// ── Level-1 / below-band titles ───────────────────────────────────────────────
+
+describe('filterJob — below-band level titles', () => {
+  /**
+   * `TITLE_TIER2` explicitly admits "engineer [1-4]", so before the level-1
+   * reject patterns existed "Software Engineer I" and "SDE-1" cleared the
+   * filter and were then scored as `unspecified` seniority (0.7 fit) —
+   * competing for a digest slot on equal terms with an in-band role.
+   */
+  it('rejects level-1 titles', () => {
+    for (const title of [
+      'Software Engineer I',
+      'Software Engineer - I',
+      'Developer 1',
+      'SDE-1',
+      'SDE 1',
+      'SWE I',
+      'Associate Software Engineer',
+      'Associate Frontend Developer',
+    ]) {
+      const result = filterJob(makeJob({ title }));
+      expect(result.passed, title).toBe(false);
+      expect(result.bucket, title).toBe('seniority');
+    }
+  });
+
+  it('keeps level-2 and above, which the same patterns must not catch', () => {
+    for (const title of [
+      'Software Engineer II',
+      'Software Engineer III',
+      'Software Engineer IV',
+      'SDE 2',
+      'SDE II',
+      'Developer 3',
+      'Engineer 2',
+    ]) {
+      expect(filterJob(makeJob({ title })).passed, title).toBe(true);
+    }
+  });
+
+  it('does not mistake a trailing region or number for a level', () => {
+    for (const title of [
+      'Frontend Engineer, India',
+      'Frontend Engineer 10',
+      'Frontend Engineer, Team 3',
+    ]) {
+      expect(filterJob(makeJob({ title })).passed, title).toBe(true);
+    }
+  });
+});
+
+// ── Experience ceiling ────────────────────────────────────────────────────────
+
+describe('filterJob — experience ceiling at 6 years', () => {
+  it('keeps a stretch posting at the ceiling', () => {
+    // "6+ years" is a stretch for a 3.6-YOE candidate, not a disqualification.
+    expect(yoeCouldFit({ yoe: [{ min: 6, raw: '6+ years' }] })).toBe(true);
+  });
+
+  it('rejects a posting one year past the ceiling', () => {
+    // Previously the slack was 3 on a target max of 6, so even "9+ years"
+    // cleared the filter and then wasted a digest slot.
+    expect(yoeCouldFit({ yoe: [{ min: 7, raw: '7+ years' }] })).toBe(false);
+    expect(yoeCouldFit({ yoe: [{ min: 8, raw: '8+ years' }] })).toBe(false);
+    expect(yoeCouldFit({ yoe: [{ min: 9, raw: '9+ years' }] })).toBe(false);
+  });
+
+  it('rejects a 7+ years posting end to end', () => {
+    const job = makeJob({
+      description: `${REACT_JD} You will need at least 7 years of professional experience.`,
+    });
+    const result = filterJob(job);
+    expect(result.passed).toBe(false);
+    expect(result.bucket).toBe('experience');
+  });
+
+  it('keeps an explicit range that straddles the ceiling', () => {
+    expect(yoeCouldFit({ yoe: [{ min: 5, max: 8, raw: '5-8 years' }] })).toBe(true);
+  });
+});
+
+// ── Frontend evidence gate ────────────────────────────────────────────────────
+
+describe('filterJob — strong vs weak frontend evidence', () => {
+  it('rejects a backend posting that only name-drops weak markers', () => {
+    // The exact false positive the old "any 2 markers" rule allowed: no
+    // frontend content at all, but "REST API" and "browser" are on the list.
+    const job = makeJob({
+      title: 'Software Engineer',
+      description:
+        'Own our Go microservices on Kubernetes. You will design a REST API ' +
+        'consumed by a browser client and tune Kafka throughput.',
+    });
+    const result = filterJob(job);
+    expect(result.passed).toBe(false);
+    expect(result.bucket).toBe('no-frontend-signal');
+  });
+
+  it('accepts a posting on a single strong marker', () => {
+    const job = makeJob({
+      title: 'Software Engineer',
+      description: 'You will work in our React codebase alongside the platform team.',
+    });
+    expect(filterJob(job).passed).toBe(true);
+  });
+
+  it('accepts a posting carrying enough weak markers to add up', () => {
+    const job = makeJob({
+      title: 'Software Engineer',
+      description:
+        'Write TypeScript and CSS for a responsive web application, tuning it ' +
+        'for accessibility across the DOM.',
+    });
+    expect(filterJob(job).passed).toBe(true);
+  });
+});
+
+// ── Off-stack frameworks are scored down, not filtered out ────────────────────
+
+describe('filterJob — off-stack frameworks survive the filter', () => {
+  it('keeps Vue, Svelte and Angular titles for the scorer to rank down', () => {
+    // A JD reading "React, Vue or Angular" must not be thrown away.
+    for (const title of ['Vue.js Engineer', 'Svelte Developer', 'Angular Developer']) {
+      expect(filterJob(makeJob({ title })).passed, title).toBe(true);
+    }
+  });
+});

@@ -22,7 +22,7 @@ import { sendDigestEmail } from './email/emailService.js';
 import { logger } from './utils/logger.js';
 import type { RankedJob, RunStats } from './types.js';
 
-const MIN_SCORE = parseInt(process.env['MIN_SCORE_TO_SEND'] ?? '45', 10);
+const MIN_SCORE = parseInt(process.env['MIN_SCORE_TO_SEND'] ?? '50', 10);
 const MAX_JOBS = parseInt(process.env['MAX_JOBS_PER_EMAIL'] ?? '25', 10);
 const MAX_PER_COMPANY = parseInt(process.env['MAX_JOBS_PER_COMPANY'] ?? '3', 10);
 /** Digest slots held for roles an India-based candidate can actually apply to. */
@@ -137,7 +137,7 @@ async function main(): Promise<void> {
           `  [${String(job.matchScore).padStart(3)}] ${job.company} / ${job.title}\n` +
             `        ${job.location}  ·  ${job.source}  ·  ${job.locationClass}  ·  ${job.seniority}\n` +
             (b
-              ? `        role=${b.role.toFixed(0)} skills=${b.skills.toFixed(0)} sen=${b.seniority.toFixed(0)} loc=${b.location.toFixed(0)} rec=${b.recency.toFixed(0)} pen=${b.penalty}\n`
+              ? `        role=${b.role.toFixed(0)} skills=${b.skills.toFixed(0)} sen=${b.seniority.toFixed(0)} loc=${b.location.toFixed(0)} dom=${b.domain.toFixed(0)} rec=${b.recency.toFixed(0)} pen=${b.penalty.toFixed(0)}\n`
               : '') +
             `        ${job.url}`,
         );
